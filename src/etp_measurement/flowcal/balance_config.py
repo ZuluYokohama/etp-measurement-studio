@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 VALID_ROLES = ("receipt", "delivery", "inventory_open", "inventory_close", "check")
@@ -25,6 +26,8 @@ def _digest(obj: Any) -> str:
 
 @dataclass(frozen=True)
 class BalanceAsset:
+    """Single measurement asset (meter, tank, or truck bay) assigned to a FLOWCAL balance group."""
+
     asset_id: str
     name: str
     system_id: str
@@ -36,12 +39,18 @@ class BalanceAsset:
     active: bool = True
 
     def __post_init__(self) -> None:
+        if not self.asset_id.strip():
+            raise ValueError("asset_id must be non-empty")
+        if not self.system_id.strip():
+            raise ValueError("system_id must be non-empty")
         if self.role not in VALID_ROLES:
             raise ValueError(f"role {self.role!r} must be one of {VALID_ROLES}")
 
 
 @dataclass(frozen=True)
 class BalanceGroupConfig:
+    """Hierarchical FLOWCAL balance group configuration with tolerance and assigned assets."""
+
     system_id: str
     name: str
     region: str
@@ -50,12 +59,31 @@ class BalanceGroupConfig:
     parent_system_id: str | None
     assets: tuple[BalanceAsset, ...]
 
+    def __post_init__(self) -> None:
+        if not self.system_id.strip():
+            raise ValueError("system_id must be non-empty")
+        if (
+            isinstance(self.tolerance_pct, bool)
+            or not isinstance(self.tolerance_pct, (int, float))
+            or not math.isfinite(float(self.tolerance_pct))
+            or float(self.tolerance_pct) <= 0.0
+        ):
+            raise ValueError("tolerance_pct must be a finite strictly positive number")
+        seen_ids: set[str] = set()
+        for asset in self.assets:
+            if asset.asset_id in seen_ids:
+                raise ValueError(f"duplicate asset_id {asset.asset_id!r} in system {self.system_id!r}")
+            seen_ids.add(asset.asset_id)
+
     def signed_roles(self) -> dict[str, int]:
+        """Return `{asset_id: sign}` mapping (+1 delivery/close, -1 receipt/open, 0 check) for active assets."""
         return {a.asset_id: ROLE_CONVENTION_SIGN[a.role] for a in self.assets if a.active}
 
 
 @dataclass(frozen=True)
 class BalanceConfigRevision:
+    """Immutable audit revision record for a FLOWCAL balance configuration change."""
+
     revision: int
     timestamp_utc: str
     actor: str
@@ -73,7 +101,7 @@ class BalanceConfigStore:
         self.groups: dict[str, BalanceGroupConfig] = dict(groups)
         self.revisions: list[BalanceConfigRevision] = []
         self.stale_systems: set[str] = set()
-        for sid, grp in sorted(self.groups.items()):
+        for sid in sorted(self.groups):
             self.revisions.append(
                 BalanceConfigRevision(
                     revision=len(self.revisions) + 1,
@@ -88,7 +116,18 @@ class BalanceConfigStore:
             )
 
     def group_digest(self, system_id: str) -> str:
+        """Compute canonical SHA-256 digest of a balance group's current configuration."""
         return _digest(asdict(self.groups[system_id]))
+
+    def _mark_stale_with_ancestors(self, system_id: str) -> None:
+        """Mark `system_id` and its `parent_system_id` ancestor chain as stale."""
+        cur: str | None = system_id
+        seen: set[str] = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            self.stale_systems.add(cur)
+            grp = self.groups.get(cur)
+            cur = grp.parent_system_id if grp is not None else None
 
     def update_asset_role(
         self,
@@ -103,8 +142,8 @@ class BalanceConfigStore:
         """Change an asset's balance role (e.g. fixing a delivery meter wired as receipt)."""
         if new_role not in VALID_ROLES:
             raise ValueError(f"invalid role {new_role!r}")
-        if not actor.strip() or not reason_code.strip():
-            raise ValueError("SOX-M01: actor and reason_code are required for balance configuration edits")
+        if not actor.strip() or not reason_code.strip() or not description.strip():
+            raise ValueError("SOX-M01: actor, reason_code, and description are required for balance configuration edits")
         grp = self.groups[system_id]
         updated_assets: list[BalanceAsset] = []
         found = False
@@ -137,12 +176,10 @@ class BalanceConfigStore:
             parent_system_id=grp.parent_system_id,
             assets=tuple(updated_assets),
         )
-        self.stale_systems.add(system_id)
-        if grp.parent_system_id:
-            self.stale_systems.add(grp.parent_system_id)
+        self._mark_stale_with_ancestors(system_id)
         rev = BalanceConfigRevision(
             revision=len(self.revisions) + 1,
-            timestamp_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            timestamp_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             actor=actor,
             reason_code=reason_code,
             description=description,
@@ -163,8 +200,11 @@ class BalanceConfigStore:
         reason_code: str,
         description: str,
     ) -> BalanceConfigRevision:
-        if not actor.strip() or not reason_code.strip():
-            raise ValueError("SOX-M01: actor and reason_code are required")
+        """Move an asset between two distinct balance groups, marking both groups and ancestors stale and recording dual revisions."""
+        if not actor.strip() or not reason_code.strip() or not description.strip():
+            raise ValueError("SOX-M01: actor, reason_code, and description are required")
+        if from_system_id == to_system_id:
+            raise ValueError("from_system_id and to_system_id must be distinct")
         src = self.groups[from_system_id]
         dst = self.groups[to_system_id]
         target = None
@@ -176,6 +216,8 @@ class BalanceConfigStore:
                 remaining.append(a)
         if target is None:
             raise KeyError(f"asset {asset_id!r} not in {from_system_id!r}")
+        if any(a.asset_id == asset_id for a in dst.assets):
+            raise ValueError(f"asset {asset_id!r} already exists in {to_system_id!r}")
         moved = BalanceAsset(
             asset_id=target.asset_id,
             name=target.name,
@@ -193,24 +235,39 @@ class BalanceConfigStore:
         self.groups[to_system_id] = BalanceGroupConfig(
             dst.system_id, dst.name, dst.region, dst.commodity_group, dst.tolerance_pct, dst.parent_system_id, (*dst.assets, moved)
         )
-        self.stale_systems.update((from_system_id, to_system_id))
-        rev = BalanceConfigRevision(
+        self._mark_stale_with_ancestors(from_system_id)
+        self._mark_stale_with_ancestors(to_system_id)
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rev_src = BalanceConfigRevision(
             revision=len(self.revisions) + 1,
-            timestamp_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            timestamp_utc=ts,
             actor=actor,
             reason_code=reason_code,
-            description=description,
+            description=f"{description} (removed from {from_system_id})",
+            asset_id=asset_id,
+            system_id=from_system_id,
+            config_sha256=self.group_digest(from_system_id),
+        )
+        self.revisions.append(rev_src)
+        rev_dst = BalanceConfigRevision(
+            revision=len(self.revisions) + 1,
+            timestamp_utc=ts,
+            actor=actor,
+            reason_code=reason_code,
+            description=f"{description} (added to {to_system_id})",
             asset_id=asset_id,
             system_id=to_system_id,
             config_sha256=self.group_digest(to_system_id),
         )
-        self.revisions.append(rev)
-        return rev
+        self.revisions.append(rev_dst)
+        return rev_dst
 
     def clear_stale(self, system_id: str) -> None:
+        """Clear the stale-rebalance marker for `system_id` after recomputing its period balance."""
         self.stale_systems.discard(system_id)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize stale systems, group topologies, and immutable revision history to a JSON-ready dict."""
         return {
             "stale_systems": sorted(self.stale_systems),
             "groups": {sid: asdict(grp) for sid, grp in sorted(self.groups.items())},

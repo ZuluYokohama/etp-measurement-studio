@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -31,6 +32,7 @@ class PriorPeriodAdjustment:
     explanation: str
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary representation of the PPA restatement record."""
         return asdict(self)
 
 
@@ -76,8 +78,10 @@ class SoxCloseManager:
         )
 
     def register_prover_author(self, actor: str) -> None:
-        if actor.strip():
-            self.edit_authors.add(actor.strip().lower())
+        """Register an analyst who authored a meter-factor proving edit so SOX-M03 enforces segregation."""
+        if not actor.strip():
+            raise SoxViolationError("SOX-M01 violation: actor cannot be empty")
+        self.edit_authors.add(actor.strip().lower())
 
     def record_variance_explanation(
         self,
@@ -87,6 +91,7 @@ class SoxCloseManager:
         root_cause_code: str,
         explanation: str,
     ) -> None:
+        """Record a SOX-M02 root-cause explanation for a system whose |L&G|% exceeds threshold."""
         if not actor.strip() or not root_cause_code.strip() or len(explanation.strip()) < 10:
             raise SoxViolationError("SOX-M02 violation: variance explanation requires actor, root_cause_code, and detail")
         self.variance_explanations[system_id] = {
@@ -120,6 +125,10 @@ class SoxCloseManager:
             and b.period_start == period_start
             and b.period_end == period_end
         ]
+        if not comm_balances:
+            raise SoxViolationError(
+                f"SOX-M02 violation: no commercial balances computed for {period_start}..{period_end}"
+            )
         for bal in comm_balances:
             limit = threshold_pct_override if threshold_pct_override is not None else bal.unaccounted_threshold_pct
             if abs(bal.gain_loss_pct) > limit and bal.system_id not in self.variance_explanations:
@@ -129,7 +138,7 @@ class SoxCloseManager:
                 )
 
         prior_snap = self.adapter.close_snapshots[-1] if self.adapter.close_snapshots else None
-        prior_gl = {
+        current_gl = {
             b.system_id: b.gain_loss_nsv
             for b in comm_balances
         }
@@ -150,7 +159,7 @@ class SoxCloseManager:
             "approver_id": approver_id,
             "variance_explanations": dict(self.variance_explanations),
             "receipt_id": rcpt.receipt_id,
-            "system_gain_loss_snapshot": prior_gl,
+            "system_gain_loss_snapshot": current_gl,
         }
         return snap, sox_report
 
@@ -168,10 +177,32 @@ class SoxCloseManager:
         reason_code: str,
         explanation: str,
     ) -> PriorPeriodAdjustment:
-        if author_id.strip().lower() == approver_id.strip().lower():
+        """Append a SOX-M01/M03/M04 compliant Prior Period Adjustment linking revised close to prior Merkle root."""
+        if not ppa_id.strip() or not system_id.strip() or not author_id.strip() or not reason_code.strip():
+            raise SoxViolationError("SOX-M01 violation: ppa_id, system_id, author_id, and reason_code are required")
+        if len(explanation.strip()) < 8:
+            raise SoxViolationError("SOX-M01 violation: PPA explanation must be at least 8 characters")
+        norm_author = author_id.strip().lower()
+        norm_approver = approver_id.strip().lower()
+        if not norm_approver:
+            raise SoxViolationError("SOX-M03 violation: approver_id cannot be empty")
+        if norm_author == norm_approver:
             raise SoxViolationError("SOX-M03 violation: PPA author and approver must be distinct")
+        if norm_approver in self.edit_authors:
+            raise SoxViolationError(
+                f"SOX-M03 segregation-of-duties violation: edit author {approver_id!r} cannot approve PPA restatement"
+            )
         if revised_snap.prior_merkle_root_sha256 != prior_snap.merkle_root_sha256:
             raise SoxViolationError("SOX-M04 violation: revised snapshot must chain from prior Merkle root")
+        for val_name, val in (
+            ("prior_gain_loss_bbl", prior_gain_loss_bbl),
+            ("revised_gain_loss_bbl", revised_gain_loss_bbl),
+        ):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                raise SoxViolationError(f"SOX-M01 violation: {val_name} must be finite numeric (got {val!r})")
+        prior_gl_f = float(prior_gain_loss_bbl)
+        revised_gl_f = float(revised_gain_loss_bbl)
+        self.edit_authors.add(norm_author)
         ppa = PriorPeriodAdjustment(
             ppa_id=ppa_id,
             system_id=system_id,
@@ -179,9 +210,9 @@ class SoxCloseManager:
             prior_merkle_root_sha256=prior_snap.merkle_root_sha256,
             revised_close_id=revised_snap.close_id,
             revised_merkle_root_sha256=revised_snap.merkle_root_sha256,
-            prior_gain_loss_bbl=round(prior_gain_loss_bbl, 4),
-            revised_gain_loss_bbl=round(revised_gain_loss_bbl, 4),
-            delta_gain_loss_bbl=round(revised_gain_loss_bbl - prior_gain_loss_bbl, 4),
+            prior_gain_loss_bbl=round(prior_gl_f, 4),
+            revised_gain_loss_bbl=round(revised_gl_f, 4),
+            delta_gain_loss_bbl=round(revised_gl_f - prior_gl_f, 4),
             author_id=author_id,
             approver_id=approver_id,
             reason_code=reason_code,
