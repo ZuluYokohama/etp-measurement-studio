@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from etp_measurement.corpus.synthesizer import synthesize_corpus
@@ -11,12 +12,16 @@ from etp_measurement.oversight import run_studio_oversight
 from etp_measurement.standards.oracle_bridge import verify_holdfast_cimarron_parity
 from etp_measurement.training.grader import CompetencyLedger, grade_submission
 from etp_measurement.training.scenarios import build_scenario, list_scenarios, reference_solution
-from etp_measurement.web.server import StudioAppState, main as serve_main
+from etp_measurement.web.server import StudioAppState
+from etp_measurement.web.server import main as serve_main
 
-DEFAULT_ARTIFACTS = Path("/home/roguegringo/etp-measurement-studio/artifacts")
+DEFAULT_ARTIFACTS = Path(
+    os.environ.get("ETP_STUDIO_ARTIFACTS_DIR") or (Path(__file__).resolve().parents[2] / "artifacts")
+)
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and dispatch the requested `etp-studio` subcommand, returning an exit code."""
     parser = argparse.ArgumentParser(prog="etp-studio", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -26,8 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     drill = sub.add_parser("drill", help="inspect or auto-grade an ETP drill with reference payload")
     drill.add_argument("case_id")
     drill.add_argument("--grade-reference", action="store_true")
+    drill.add_argument("--artifacts-dir", type=Path, default=DEFAULT_ARTIFACTS)
+    drill.add_argument("--no-record", action="store_true", help="skip appending drill result to competency_ledger.json")
 
-    exp = sub.add_parser("export-xlsx", help="generate PivotTable-ready 6-sheet Excel close workbook & CSVs")
+    exp = sub.add_parser("export-xlsx", help="generate 6-sheet Excel close workbook & evaluated CSVs")
     exp.add_argument("--out-dir", type=Path, default=DEFAULT_ARTIFACTS)
 
     syn = sub.add_parser("synthesize-corpus", help="generate verified Track B JSONL training/eval corpus")
@@ -65,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
             "stakeholder_brief": " ".join(ref["expected"]["brief_keywords"]),
         }
         res = grade_submission(args.case_id, submission)
-        CompetencyLedger(DEFAULT_ARTIFACTS / "competency_ledger.json").record(res, actor="senior-analyst-ref")
+        if not args.no_record:
+            CompetencyLedger(args.artifacts_dir / "competency_ledger.json").record(res, actor="senior-analyst-ref")
         print(json.dumps(res, indent=2))
         return 0 if res["passed"] else 1
     if args.cmd == "export-xlsx":

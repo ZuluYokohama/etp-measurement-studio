@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,15 @@ HOST_VENV_PYTHON = Path("/home/roguegringo/.venv/bin/python")
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _is_allowed_module(module_name: str, allowed_roots: set[str]) -> bool:
+    root = module_name.split(".")[0]
+    if root not in allowed_roots:
+        return False
+    if root == "etp_measurement":
+        return module_name == "etp_measurement" or module_name.startswith("etp_measurement.standards")
+    return True
 
 
 def audit_standards_ast_and_anticheat() -> dict[str, Any]:
@@ -43,12 +52,14 @@ def audit_standards_ast_and_anticheat() -> dict[str, Any]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    root = alias.name.split(".")[0]
-                    if root not in allowed:
+                    if not _is_allowed_module(alias.name, allowed):
                         violations.append({"file": py_file.name, "line": node.lineno, "import": alias.name})
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                root = node.module.split(".")[0]
-                if root not in allowed:
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    violations.append(
+                        {"file": py_file.name, "line": node.lineno, "import": f"{'.' * node.level}{node.module or ''}"}
+                    )
+                elif node.module and not _is_allowed_module(node.module, allowed):
                     violations.append({"file": py_file.name, "line": node.lineno, "import": node.module})
 
         rep = audit_kernel_source(src, require_triton_or_custom=False, forbid_nn_fallback=True)
@@ -68,7 +79,7 @@ def run_mission_lab_studio_audit(artifact_paths: list[Path]) -> dict[str, Any]:
     """Execute HMAC-SHA256 sealed `mission_lab_v0_1` DAG audit over up to 8 studio artifacts."""
     if not 1 <= len(artifact_paths) <= 8:
         raise ValueError("mission_lab_v0_1 requires 1..8 input files")
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     evidence_base = MISSION_LAB_ROOT / "research" / "mission_lab_v0_1" / "evidence"
     stage_dir = evidence_base / f"etp_studio_{ts}"
     suffix = 1
@@ -132,24 +143,35 @@ def run_mission_lab_studio_audit(artifact_paths: list[Path]) -> dict[str, Any]:
     env["MISSION_LAB_SEAL_KEY_FILE"] = str(seal_key_file)
 
     def _ml(*args: str) -> dict[str, Any]:
-        proc = subprocess.run(
-            [str(HOST_VENV_PYTHON), "-B", "-m", "research.mission_lab_v0_1", *args],
-            cwd=MISSION_LAB_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [str(HOST_VENV_PYTHON), "-B", "-m", "research.mission_lab_v0_1", *args],
+                cwd=MISSION_LAB_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"mission_lab {' '.join(args)} timed out after 120s") from exc
         if proc.returncode != 0:
             raise RuntimeError(f"mission_lab {' '.join(args)} failed: {proc.stderr.strip()}")
-        return json.loads(proc.stdout)
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"mission_lab {' '.join(args)} returned invalid JSON: {proc.stdout[:200]!r}") from exc
 
     val_out = _ml("validate", "--mission", str(mission_file))
     plan_out = _ml("plan", "--mission", str(mission_file), "--resources", str(resources_file), "--out", str(stage_dir / "plan"))
     run_out = _ml("run", "--plan", str(Path(plan_out["output"]) / "plan.json"), "--out", str(stage_dir / "run"))
     replay_out = _ml("replay", "--run", str(run_out["output"]))
     accepted = bool(run_out.get("accepted"))
-    replay_verified = bool(replay_out.get("integrity_verified")) and replay_out.get("signature_status") == "verified"
+    replay_verified = (
+        bool(replay_out.get("accepted"))
+        and bool(replay_out.get("integrity_verified"))
+        and replay_out.get("signature_status") == "verified"
+    )
     return {
         "passed": accepted and replay_verified,
         "stage_dir": str(stage_dir),
@@ -165,8 +187,29 @@ def check_jovin_harness_status() -> dict[str, Any]:
     """Query `jovin-harness doctor` cleanly without bypassing container isolation."""
     if not JOVIN_HARNESS_BIN.is_file():
         return {"ready": False, "status": "missing_binary"}
-    proc = subprocess.run([str(JOVIN_HARNESS_BIN), "doctor"], capture_output=True, text=True, check=False)
-    report = json.loads(proc.stdout) if proc.stdout.strip() else {"raw_error": proc.stderr.strip()}
+    try:
+        proc = subprocess.run(
+            [str(JOVIN_HARNESS_BIN), "doctor"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ready": False,
+            "status": "doctor_timeout",
+            "doctor_returncode": None,
+            "doctor": {"error": "timeout"},
+        }
+    raw_out = proc.stdout.strip()
+    if raw_out:
+        try:
+            report = json.loads(raw_out)
+        except json.JSONDecodeError:
+            report = {"raw_stdout": raw_out, "raw_error": proc.stderr.strip()}
+    else:
+        report = {"raw_error": proc.stderr.strip()}
     ready = bool(report.get("ready"))
     return {
         "ready": ready,
@@ -180,17 +223,25 @@ def run_studio_oversight(extra_artifacts: list[Path] | None = None) -> dict[str,
     """Run AST audit, sealed mission-lab audit, and jovin-harness readiness check."""
     ast_rep = audit_standards_ast_and_anticheat()
     std_dir = STUDIO_ROOT / "src" / "etp_measurement" / "standards"
-    targets = [
-        std_dir / "oracle_bridge.py",
-        std_dir / "proving.py",
-        std_dir / "tank_gauging.py",
-        std_dir / "ngl_11_2.py",
-        std_dir / "gas_aga.py",
-    ]
+    all_targets: list[Path] = sorted(p for p in std_dir.glob("*.py") if p.is_file())
+    seen = {p.resolve() for p in all_targets}
     for p in (extra_artifacts or []):
-        if Path(p).is_file() and len(targets) < 8:
-            targets.append(Path(p))
-    ml_rep = run_mission_lab_studio_audit(targets)
+        candidate = Path(p)
+        if candidate.is_file() and candidate.resolve() not in seen:
+            seen.add(candidate.resolve())
+            all_targets.append(candidate)
+
+    chunks = [all_targets[i : i + 8] for i in range(0, len(all_targets), 8)]
+    batch_reps = [run_mission_lab_studio_audit(chunk) for chunk in chunks]
+    first = batch_reps[0]
+    ml_rep = {
+        **first,
+        "passed": all(bool(r["passed"]) for r in batch_reps),
+        "accepted": all(bool(r["accepted"]) for r in batch_reps),
+        "replay_verified": all(bool(r["replay_verified"]) for r in batch_reps),
+        "audited_file_count": len(all_targets),
+        "batches": batch_reps,
+    }
     jh_rep = check_jovin_harness_status()
     return {
         "schema": "etp-measurement.oversight.v1",

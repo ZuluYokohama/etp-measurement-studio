@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 from etp_measurement.corpus import synthesize_corpus
-from etp_measurement.oversight import audit_standards_ast_and_anticheat
-from etp_measurement.training import CompetencyLedger, build_scenario, grade_submission, list_scenarios, reference_solution
+from etp_measurement.oversight import _is_allowed_module, audit_standards_ast_and_anticheat
+from etp_measurement.training import (
+    CompetencyLedger,
+    LedgerTamperError,
+    build_scenario,
+    grade_submission,
+    list_scenarios,
+    reference_solution,
+)
 from etp_measurement.web import create_server
 
 
@@ -111,3 +123,258 @@ def test_web_studio_http_smoke(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_etp07_100_percent_harmonic_and_etp11_clean_prompt():
+    s07 = build_scenario("ETP-07")
+    assert s07["telemetry"]["harmonic_cohomology_share_pct"] == 100.0
+    s11 = build_scenario("ETP-11")
+    assert "shifts by -4.85" not in s11["prompt"]
+    assert "or +4.85" not in s11["prompt"]
+
+
+def test_grader_nan_negation_prompt_echo_and_ledger_tamper(tmp_path):
+    ref01 = reference_solution("ETP-01")
+    res_nan = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": "missing temperature rtd null",
+            "quantitative_value": float("nan"),
+            "corrective_action": "estimate backup withhold",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Confirmed with SCADA backup RTD",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_nan["passed"] is False
+    assert res_nan["submitted_value"] is None
+    assert res_nan["quant_delta"] is None
+    json.dumps(res_nan, allow_nan=False)
+
+    # Negated keywords + short-token collision ("pe" inside "temperature") + prompt echo
+    res_neg = grade_submission(
+        "ETP-08",
+        {
+            "root_cause": "not vapor pressure, no ngl, without compressibility, temperature only",
+            "quantitative_value": reference_solution("ETP-08")["expected"]["expected_value"],
+            "corrective_action": "avoid 11.2, skip equilibrium, without recompute",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Negated keyword stuffing test",
+            "stakeholder_brief": "NGL-IN-101 165 vapor pressure",
+        },
+    )
+    assert res_neg["breakdown"]["root_cause"] == 0.0
+    assert res_neg["breakdown"]["corrective_action"] == 0.0
+    assert res_neg["passed"] is False
+
+    res_echo = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": ref01["prompt"],
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": "estimate backup withhold",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Prompt echo test case",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_echo["prompt_echo_detected"] is True
+    assert res_echo["breakdown"]["root_cause"] == 0.0
+    assert res_echo["passed"] is False
+
+    ledger_path = tmp_path / "ledger.json"
+    ledger = CompetencyLedger(ledger_path)
+    gold = {
+        "root_cause": " ".join(ref01["expected"]["root_cause_keywords"]),
+        "quantitative_value": ref01["expected"]["expected_value"],
+        "corrective_action": " ".join(ref01["expected"]["action_keywords"]),
+        "operator_id": "analyst-a",
+        "reason_code": "ETP_FIX",
+        "justification": ref01["gold_rationale"],
+        "stakeholder_brief": " ".join(ref01["expected"]["brief_keywords"]),
+    }
+    ledger.record(grade_submission("ETP-01", gold), actor="analyst-a")
+    tampered = json.loads(ledger_path.read_text(encoding="utf-8"))
+    tampered["entries"][0]["total_score"] = 99.0
+    ledger_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(LedgerTamperError):
+        CompetencyLedger(ledger_path)
+
+
+def test_corpus_grouped_split_zero_leakage(tmp_path):
+    rep = synthesize_corpus(tmp_path / "corpus")
+    assert rep["split_strategy"] == "grouped_stratified_zero_leakage_v1"
+    train_eps = [json.loads(line) for line in (tmp_path / "corpus" / "etp_measurement_train.jsonl").read_text(encoding="utf-8").splitlines()]
+    eval_eps = [json.loads(line) for line in (tmp_path / "corpus" / "etp_measurement_eval.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(train_eps) == 48
+    assert len(eval_eps) == 12
+    train_cases = {ep["case_id"] for ep in train_eps if "case_id" in ep}
+    eval_cases = {ep["case_id"] for ep in eval_eps if "case_id" in ep}
+    assert train_cases.isdisjoint(eval_cases)
+    eval_stds = {ep["standard"] for ep in eval_eps if "standard" in ep}
+    assert eval_stds == {"API-MPMS-11.1", "API-MPMS-12.2", "API-MPMS-3+12.1", "API-MPMS-11.2.2+11.2.4", "AGA-3+7+GPA-2172"}
+
+
+def test_web_server_concurrency_strict_json_404_and_corpus_get_vs_post(tmp_path):
+    srv, _ = create_server(host="127.0.0.1", port=0, artifacts_dir=tmp_path)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # GET /api/corpus/preview does not mutate disk
+        prev = json.loads(urllib.request.urlopen(f"{base}/api/corpus/preview").read().decode("utf-8"))
+        assert prev["manifest"]["total_episodes"] == 60
+        assert not (tmp_path / "corpus" / "corpus_manifest.json").exists()
+
+        # POST /api/corpus/synthesize writes disk
+        req_syn = urllib.request.Request(f"{base}/api/corpus/synthesize", data=b"{}", method="POST")
+        syn = json.loads(urllib.request.urlopen(req_syn).read().decode("utf-8"))
+        assert syn["manifest"]["eval_count"] == 12
+        assert (tmp_path / "corpus" / "corpus_manifest.json").is_file()
+
+        # Unknown scenario grade -> 404
+        req_404 = urllib.request.Request(
+            f"{base}/api/scenarios/ETP-99/grade",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_404:
+            urllib.request.urlopen(req_404)
+        assert exc_404.value.code == 404
+
+        # Non-dict JSON body & NaN -> 400
+        for bad_body in (b"[]", b'{"standard": "ngl_11_2", "indicated_bbl": NaN}'):
+            req_400 = urllib.request.Request(
+                f"{base}/api/standards/calculate",
+                data=bad_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_400:
+                urllib.request.urlopen(req_400)
+            assert exc_400.value.code == 400
+
+        # parse_qs handles ?foo=1&mode=path
+        req_xl = urllib.request.Request(f"{base}/api/export/xlsx?foo=1&mode=path", data=b"{}", method="POST")
+        xl = json.loads(urllib.request.urlopen(req_xl).read().decode("utf-8"))
+        assert Path(xl["xlsx_path"]).is_file()
+
+        # Proving standard & gas overrides
+        req_prov = urllib.request.Request(
+            f"{base}/api/standards/calculate",
+            data=json.dumps(
+                {
+                    "standard": "proving",
+                    "bpv_bbl": 12.5,
+                    "run_ivs": [12.4095, 12.4110, 12.4088, 12.4102, 12.4090],
+                    "prover_temp_f": 82.0,
+                    "prover_p_psig": 48.0,
+                    "meter_temp_f": 82.2,
+                    "meter_p_psig": 48.0,
+                    "api60": 38.0,
+                    "prior_mf": 1.0004,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        prov_out = json.loads(urllib.request.urlopen(req_prov).read().decode("utf-8"))
+        assert prov_out["accepted"] is True
+
+        # 8-thread concurrent ledger + balance store writes
+        errors: list[Exception] = []
+        ref01 = reference_solution("ETP-01")
+        grade_body = json.dumps(
+            {
+                "root_cause": " ".join(ref01["expected"]["root_cause_keywords"]),
+                "quantitative_value": ref01["expected"]["expected_value"],
+                "corrective_action": " ".join(ref01["expected"]["action_keywords"]),
+                "operator_id": "thread-op",
+                "reason_code": "CONC_TEST",
+                "justification": ref01["gold_rationale"],
+                "stakeholder_brief": " ".join(ref01["expected"]["brief_keywords"]),
+            }
+        ).encode("utf-8")
+
+        def worker(idx: int) -> None:
+            try:
+                r1 = urllib.request.Request(
+                    f"{base}/api/scenarios/ETP-01/grade",
+                    data=grade_body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                out = json.loads(urllib.request.urlopen(r1).read().decode("utf-8"))
+                assert out["scorecard"]["chain_valid"] is True
+                r2 = urllib.request.Request(
+                    f"{base}/api/balance/config",
+                    data=json.dumps(
+                        {
+                            "system_id": "SYS-PERMIAN-TRUNK",
+                            "asset_id": "MTR-TRB-201",
+                            "new_role": "delivery" if idx % 2 == 0 else "receipt",
+                            "actor": f"worker-{idx}",
+                            "reason_code": "THREAD_TEST",
+                            "description": "Concurrent lock verification",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(r2).read()
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert errors == []
+        scorecard = json.loads(urllib.request.urlopen(f"{base}/api/scorecard").read().decode("utf-8"))
+        assert scorecard["attempt_count"] == 8
+        assert scorecard["chain_valid"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_studio_html_has_proving_ui_error_handling_and_zero_cdn():
+    html_path = Path(__file__).resolve().parents[1] / "src" / "etp_measurement" / "web" / "static" / "studio.html"
+    html = html_path.read_text(encoding="utf-8")
+    assert "<script src=" not in html
+    assert '<option value="proving">' in html
+    assert "fetchJson" in html
+    assert "!r.ok" in html
+    assert "Number.isFinite" in html
+    assert "tankRoofWeight" in html
+    assert "/api/corpus/synthesize" in html
+
+
+def test_cli_portable_drill_no_record_and_oversight_ast_relative_guard(tmp_path):
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "etp_measurement.cli",
+            "drill",
+            "ETP-01",
+            "--grade-reference",
+            "--artifacts-dir",
+            str(tmp_path),
+            "--no-record",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout)
+    assert out["passed"] is True
+    assert not (tmp_path / "competency_ledger.json").exists()
+    assert _is_allowed_module("etp_measurement.standards.ngl_11_2", {"etp_measurement"}) is True
+    assert _is_allowed_module("etp_measurement.analytics.dimensional", {"etp_measurement"}) is False

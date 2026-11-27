@@ -196,7 +196,7 @@ def _fault_and_sox_episodes() -> list[dict[str, Any]]:
                 }
             )
 
-    # 12 SOX & stakeholder escalation brief pairs (1 per scenario)
+    # 12 SOX & stakeholder escalation brief episodes (1 per scenario)
     for idx, item in enumerate(catalog, 1):
         cid = item["case_id"]
         ref = reference_solution(cid)
@@ -225,29 +225,40 @@ def _fault_and_sox_episodes() -> list[dict[str, Any]]:
     return episodes
 
 
-def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
-    """Generate deterministic train/eval JSONL files and SHA-256 manifest."""
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+_EVAL_STD_GROUPS = frozenset(
+    {
+        "STD-API11-04",
+        "STD-API11-08",
+        "STD-PROV-04",
+        "STD-TANK-04",
+        "STD-NGL-04",
+        "STD-GAS-04",
+    }
+)
+_EVAL_CASE_GROUPS = frozenset({"ETP-06", "ETP-11"})
 
+
+def build_corpus_bundle() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Build deterministic grouped-stratified train/eval episodes and manifest in memory without touching disk."""
     std_eps = _standards_episodes()
     flt_sox_eps = _fault_and_sox_episodes()
     all_episodes = std_eps + flt_sox_eps
 
-    # Deterministic 80/20 stratified split (every 5th episode goes to eval -> 48 train / 12 eval)
-    train_eps = [ep for idx, ep in enumerate(all_episodes) if idx % 5 != 4]
-    eval_eps = [ep for idx, ep in enumerate(all_episodes) if idx % 5 == 4]
+    for ep in all_episodes:
+        ep["split_group"] = ep["case_id"] if "case_id" in ep else ep["episode_id"]
 
-    train_path = output_dir / "etp_measurement_train.jsonl"
-    eval_path = output_dir / "etp_measurement_eval.jsonl"
-    train_bytes = "".join(json.dumps(ep, sort_keys=True) + "\n" for ep in train_eps).encode("utf-8")
-    eval_bytes = "".join(json.dumps(ep, sort_keys=True) + "\n" for ep in eval_eps).encode("utf-8")
-    train_path.write_bytes(train_bytes)
-    eval_path.write_bytes(eval_bytes)
+    eval_groups = _EVAL_STD_GROUPS | _EVAL_CASE_GROUPS
+    # Grouped stratified 80/20 split: keeps FLT+SOX pairs with identical case_id together (zero case leakage)
+    train_eps = [ep for ep in all_episodes if ep["split_group"] not in eval_groups]
+    eval_eps = [ep for ep in all_episodes if ep["split_group"] in eval_groups]
+
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
 
     all_verified = all(bool(ep.get("verified")) for ep in all_episodes)
     manifest = {
         "schema": "etp-measurement.corpus-manifest.v1",
+        "split_strategy": "grouped_stratified_zero_leakage_v1",
         "all_verified": all_verified,
         "total_episodes": len(all_episodes),
         "train_count": len(train_eps),
@@ -262,6 +273,23 @@ def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
             "etp_measurement_eval.jsonl": {"sha256": _sha256_bytes(eval_bytes), "bytes": len(eval_bytes)},
         },
     }
+    return train_eps, eval_eps, manifest
+
+
+def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
+    """Generate deterministic grouped-stratified train/eval JSONL files and SHA-256 manifest."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    train_eps, eval_eps, manifest = build_corpus_bundle()
+
+    train_path = output_dir / "etp_measurement_train.jsonl"
+    eval_path = output_dir / "etp_measurement_eval.jsonl"
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
+    train_path.write_bytes(train_bytes)
+    eval_path.write_bytes(eval_bytes)
+
     manifest_path = output_dir / "corpus_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     return {"manifest_path": str(manifest_path), **manifest}
