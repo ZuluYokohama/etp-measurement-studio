@@ -152,8 +152,10 @@
             <input id="stdDens" type="number" step="0.0001" value="38.2" />
             <label id="lblVol">Indicated Volume (bbl) / Gauge (ft) / pf_psia</label>
             <input id="stdVol" type="number" step="0.01" value="1188.2" />
-            <label id="lblExtra">Meter Factor / NGL Vapor Pressure Pe (psig) / Prior MF</label>
-            <input id="stdExtra" type="number" step="0.0001" value="1.0" />
+            <div id="stdExtraWrap">
+              <label id="lblExtra">Meter Factor / NGL Vapor Pressure Pe (psig) / Prior MF</label>
+              <input id="stdExtra" type="number" step="0.0001" value="1.0" />
+            </div>
             <div id="stdExtra2Wrap" style="display:none">
               <label id="lblExtra2">Meter Factor (NGL) / BS&amp;W (%)</label>
               <input id="stdExtra2" type="number" step="0.0001" value="1.0" />
@@ -248,6 +250,8 @@
       document.querySelectorAll("[data-std-panel]").forEach((el) => {
         el.style.display = el.dataset.stdPanel === kind ? "block" : "none";
       });
+      const extraWrap = document.getElementById("stdExtraWrap");
+      extraWrap.style.display = kind === "tank_gauging" ? "none" : "block";
       const extra2Wrap = document.getElementById("stdExtra2Wrap");
       extra2Wrap.style.display = (kind === "ngl_11_2" || kind === "api11_1") ? "block" : "none";
       if (kind === "api11_1") {
@@ -288,7 +292,6 @@
         document.getElementById("lblPress").textContent = "BS&W (%)";
         document.getElementById("lblDens").textContent = "API 60 Gravity";
         document.getElementById("lblVol").textContent = "Innage Gauge (ft)";
-        document.getElementById("lblExtra").textContent = "BS&W Override / Unused";
         document.getElementById("stdTemp").value = "78.0";
         document.getElementById("stdPress").value = "0.25";
         document.getElementById("stdDens").value = "36.5";

@@ -185,6 +185,86 @@ def test_grader_nan_negation_prompt_echo_and_ledger_tamper(tmp_path):
     assert res_echo["breakdown"]["root_cause"] == 0.0
     assert res_echo["passed"] is False
 
+    # C-01: Prompt-echo superset bypass (prompt + suffix in root_cause or corrective_action)
+    res_echo_superset = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": ref01["prompt"] + " Therefore withhold ticket and estimate.",
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": "apply estimate overlay using backup gauge",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Prompt echo superset test",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_echo_superset["prompt_echo_detected"] is True
+    assert res_echo_superset["breakdown"]["root_cause"] == 0.0
+    assert res_echo_superset["passed"] is False
+
+    res_echo_act_superset = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": "missing temperature rtd null",
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": ref01["prompt"] + " Apply backup overlay and withhold.",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Prompt echo action superset test",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_echo_act_superset["prompt_echo_detected"] is True
+    assert res_echo_act_superset["breakdown"]["corrective_action"] == 0.0
+    assert res_echo_act_superset["passed"] is False
+
+    # C-02: Negation-aware forbidden_hits allows ETP-01 gold_rationale ("never default to 60 F")
+    # and "do not default to 60" while catching affirmative "default to 60 F"
+    res_gold_neg = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": ref01["gold_rationale"],
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": "apply backup estimate overlay and withhold",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": ref01["gold_rationale"],
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_gold_neg["forbidden_hits"] == []
+    assert res_gold_neg["prompt_echo_detected"] is False
+
+    res_do_not = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": "missing temperature rtd null; do not default to 60",
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": "apply backup estimate overlay and withhold",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Verified SCADA backup",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_do_not["forbidden_hits"] == []
+    assert res_do_not["passed"] is True
+
+    res_affirm_bad = grade_submission(
+        "ETP-01",
+        {
+            "root_cause": "no missing temperature",
+            "quantitative_value": ref01["expected"]["expected_value"],
+            "corrective_action": "default to 60 F and apply backup estimate overlay",
+            "operator_id": "analyst-a",
+            "reason_code": "ETP_FIX",
+            "justification": "Affirmative forbidden check",
+            "stakeholder_brief": "MTR-COR-101 84.5 withheld",
+        },
+    )
+    assert res_affirm_bad["forbidden_hits"] == ["default to 60"]
+    assert res_affirm_bad["passed"] is False
+
     ledger_path = tmp_path / "ledger.json"
     ledger = CompetencyLedger(ledger_path)
     gold = {
@@ -286,6 +366,39 @@ def test_web_server_concurrency_strict_json_404_and_corpus_get_vs_post(tmp_path)
         prov_out = json.loads(urllib.request.urlopen(req_prov).read().decode("utf-8"))
         assert prov_out["accepted"] is True
 
+        # C-03: Uninsulated tank_gauging without ambient_temp_f -> 400; insulated=True -> 200; non-bool insulated -> 400
+        for bad_tank in (
+            {"standard": "tank_gauging", "liquid_temp_f": 78.0, "api60": 36.5, "innage_ft": 12.0},
+            {"standard": "tank_gauging", "insulated": False, "liquid_temp_f": 78.0, "api60": 36.5, "innage_ft": 12.0},
+            {"standard": "tank_gauging", "insulated": "yes", "liquid_temp_f": 78.0, "ambient_temp_f": 68.0, "api60": 36.5, "innage_ft": 12.0},
+        ):
+            req_bad_tank = urllib.request.Request(
+                f"{base}/api/standards/calculate",
+                data=json.dumps(bad_tank).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_tank:
+                urllib.request.urlopen(req_bad_tank)
+            assert exc_tank.value.code == 400
+
+        req_ins_tank = urllib.request.Request(
+            f"{base}/api/standards/calculate",
+            data=json.dumps(
+                {
+                    "standard": "tank_gauging",
+                    "insulated": True,
+                    "liquid_temp_f": 78.0,
+                    "api60": 36.5,
+                    "innage_ft": 12.0,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        ins_out = json.loads(urllib.request.urlopen(req_ins_tank).read().decode("utf-8"))
+        assert ins_out["shell_temp_f"] == 78.0
+
         # 8-thread concurrent ledger + balance store writes
         errors: list[Exception] = []
         ref01 = reference_solution("ETP-01")
@@ -353,6 +466,8 @@ def test_studio_html_has_proving_ui_error_handling_and_zero_cdn():
     assert "!r.ok" in html
     assert "Number.isFinite" in html
     assert "tankRoofWeight" in html
+    assert "stdExtraWrap" in html
+    assert "BS&W Override / Unused" not in html
     assert "/api/corpus/synthesize" in html
 
 

@@ -178,14 +178,18 @@ def _calculate_standard(payload: dict[str, Any]) -> dict[str, Any]:
             prior_meter_factor=prior_mf,
         ).to_dict()
     if kind == "tank_gauging":
+        insulated_raw = payload.get("insulated", False)
+        if not isinstance(insulated_raw, bool):
+            raise ValueError("insulated must be a boolean")
         spec = TankShellSpec(
             "TNK-LAB",
             ((0.0, 0.0), (20.0, 10000.0), (40.0, 20000.0)),
+            insulated=insulated_raw,
             floating_roof_weight_lb=_req_finite(payload.get("roof_weight_lb", 0.0), "roof_weight_lb"),
         )
         liq_t = _req_finite(payload["liquid_temp_f"], "liquid_temp_f")
         amb_raw = payload.get("ambient_temp_f")
-        amb_t = liq_t if amb_raw is None else _req_finite(amb_raw, "ambient_temp_f")
+        amb_t = None if amb_raw is None else _req_finite(amb_raw, "ambient_temp_f")
         rd = TankGaugeReading(
             _req_finite(payload["innage_ft"], "innage_ft"),
             _req_finite(payload.get("free_water_ft", 0.0), "free_water_ft"),

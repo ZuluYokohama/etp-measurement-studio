@@ -50,17 +50,21 @@ def grade_submission(case_id: str, submission: dict[str, Any]) -> dict[str, Any]
     root_text = str(submission.get("root_cause", "")).lower()
     action_text = str(submission.get("corrective_action", "")).lower()
     brief_text = str(submission.get("stakeholder_brief", "")).lower()
-    combined_text = f"{root_text} {action_text} {brief_text}"
+    combined_text = f"{root_text}\n{action_text}\n{brief_text}"
 
-    # Hard anti-pattern checks (e.g., silent 60 F defaulting or self-approval)
-    forbidden_hits = [bad for bad in exp["forbidden_keywords"] if bad in combined_text]
+    # Hard anti-pattern checks (e.g., silent 60 F defaulting or self-approval) with negation awareness
+    forbidden_hits = [bad for bad in exp["forbidden_keywords"] if _keyword_match(combined_text, bad)]
 
-    # Prompt-echo anti-gaming guard: reject verbatim prompt copy-paste
+    # Prompt-echo anti-gaming guard: reject verbatim or superset prompt copy-paste
     norm_prompt = " ".join(ref["prompt"].lower().split())
     norm_root = " ".join(root_text.split())
     norm_act = " ".join(action_text.split())
-    echo_root = len(norm_root) >= 40 and norm_root in norm_prompt
-    echo_act = len(norm_act) >= 40 and norm_act in norm_prompt
+    echo_root = (len(norm_root) >= 40 and norm_root in norm_prompt) or (
+        len(norm_prompt) >= 40 and norm_prompt in norm_root
+    )
+    echo_act = (len(norm_act) >= 40 and norm_act in norm_prompt) or (
+        len(norm_prompt) >= 40 and norm_prompt in norm_act
+    )
     prompt_echo_detected = echo_root or echo_act
 
     # 1. Root cause diagnosis (25 pts)
