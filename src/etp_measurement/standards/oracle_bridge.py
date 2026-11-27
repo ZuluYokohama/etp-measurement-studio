@@ -22,6 +22,18 @@ ensure_v150_on_path()
 
 from sheaf_verify import api11_1, liquid_adapter, liquid_scene_ops  # noqa: E402
 
+__all__ = [
+    "HOLDFAST_DIR",
+    "V150_SRC_DIR",
+    "api11_1",
+    "build_cimarron_4h_witness_adapter",
+    "ensure_v150_on_path",
+    "get_liquid_engine_bridge",
+    "liquid_adapter",
+    "liquid_scene_ops",
+    "verify_holdfast_cimarron_parity",
+]
+
 
 def get_liquid_engine_bridge():
     """Lazily import `hadukenn_core.liquid_engine_bridge` (optional `numpy` dependency)."""
