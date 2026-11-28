@@ -2,6 +2,11 @@
 
 Energy Transfer Partners **Sr. Analyst – Measurement (Req. 20150)** measurement analytics, training, FLOWCAL-class balance administration, predictive maintenance & UQ, RLM long-context auditing, and verified domain corpus synthesis workbench.
 
+## Live Interactive Visual Workbench
+
+- **Public GitHub Pages Dashboard**: https://zuluyokohama.github.io/etp-measurement-studio/ ([`docs/index.html`](docs/index.html) — zero-CDN interactive 5-tab visual workbench covering Standards Lab, Cimarron 4-H Sheaf/1-Hodge & GNN topology, Kernel/Zigzag TDA, SMOTE/Bayesian UQ + Chow reject curve, and RLM Audit + 12-Drill Matrix)
+- **PR #1 Verification & Findings Ledger**: [`docs/REVIEW_FINDINGS.md`](docs/REVIEW_FINDINGS.md)
+
 ## Architecture Overview
 
 - **`src/etp_measurement/standards/`** *(Pure Python 3.11+ stdlib + `sheaf_verify`/`hadukenn_core` only)*:
