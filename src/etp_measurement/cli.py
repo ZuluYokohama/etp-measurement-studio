@@ -16,7 +16,7 @@ from etp_measurement.oversight import run_studio_oversight
 from etp_measurement.standards.oracle_bridge import verify_holdfast_cimarron_parity
 from etp_measurement.training.grader import CompetencyLedger, grade_submission
 from etp_measurement.training.scenarios import build_scenario, list_scenarios, reference_solution
-from etp_measurement.web.server import StudioAppState
+from etp_measurement.web.server import StudioAppState, _run_default_bayesian_uq
 from etp_measurement.web.server import main as serve_main
 
 DEFAULT_ARTIFACTS = Path(
@@ -104,28 +104,14 @@ def _run_analytics_cmd(mode: str, unit: str, samples: int, seed: int) -> dict[st
 
 def _run_train_ml_cmd(seed: int, n_samples: int, imbalance_ratio: float, with_uq: bool) -> dict[str, Any]:
     """Execute R3 predictive maintenance / L&G training and optional Bayesian UQ diagnostics."""
-    from etp_measurement.ml import (
-        generate_etp_maintenance_dataset,
-        run_bayesian_uq_and_diagnostics,
-        train_and_evaluate_maintenance,
-    )
+    from etp_measurement.ml import train_and_evaluate_maintenance
 
     res = train_and_evaluate_maintenance(seed=seed, n_samples=n_samples, imbalance_ratio=imbalance_ratio)
     if with_uq:
-        import numpy as np
-
-        ds = generate_etp_maintenance_dataset(seed=seed, n_samples=min(max(n_samples, 40), 120), imbalance_ratio=imbalance_ratio)
-        X_mat = np.array(ds["X"], dtype=float, copy=True)
-        col_medians = np.nanmedian(X_mat, axis=0)
-        nan_rows, nan_cols = np.where(np.isnan(X_mat))
-        X_mat[nan_rows, nan_cols] = col_medians[nan_cols]
-        y_vec = [int(v) for v in ds["y_maint"].tolist()]
-        split_pt = max(24, int(0.8 * len(y_vec)))
-        res["bayesian_uq"] = run_bayesian_uq_and_diagnostics(
-            X_mat[:split_pt].tolist(),
-            y_vec[:split_pt],
-            query_points=X_mat[split_pt:].tolist(),
+        res["bayesian_uq"] = _run_default_bayesian_uq(
             seed=seed,
+            n_samples=n_samples,
+            imbalance_ratio=imbalance_ratio,
         )
     return res
 
@@ -245,14 +231,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     if args.cmd == "export-xlsx":
-        state = StudioAppState(artifacts_dir=args.out_dir)
-        xlsx = state.generate_default_workbook()
-        print(json.dumps({"xlsx_path": str(xlsx), "bytes": xlsx.stat().st_size}, indent=2, allow_nan=False))
-        return 0
+        try:
+            state = StudioAppState(artifacts_dir=args.out_dir)
+            xlsx = state.generate_default_workbook()
+            print(json.dumps({"xlsx_path": str(xlsx), "bytes": xlsx.stat().st_size}, indent=2, allow_nan=False))
+            return 0
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "synthesize-corpus":
-        rep = synthesize_corpus(args.out_dir)
-        print(json.dumps(rep, indent=2, allow_nan=False))
-        return 0 if rep["all_verified"] else 1
+        try:
+            rep = synthesize_corpus(args.out_dir)
+            print(json.dumps(rep, indent=2, allow_nan=False))
+            return 0 if rep["all_verified"] else 1
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     if args.cmd == "oversight":
         extra = [
             p

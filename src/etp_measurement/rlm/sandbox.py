@@ -5152,8 +5152,9 @@ class REPLSandbox:
             or not isinstance(timeout_s, (int, float))
             or not math.isfinite(float(timeout_s))
             or float(timeout_s) <= 0.0
+            or float(timeout_s) > 3600.0
         ):
-            raise ValueError("timeout_s must be a finite positive number")
+            raise ValueError("timeout_s must be in (0.0, 3600.0]")
         if isinstance(max_ast_nodes, bool) or not isinstance(max_ast_nodes, int) or max_ast_nodes <= 0:
             raise ValueError("max_ast_nodes must be a positive integer")
         if isinstance(max_loop_steps, bool) or not isinstance(max_loop_steps, int) or max_loop_steps <= 0:

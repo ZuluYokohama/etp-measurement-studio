@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # GPA 2145 / 2172 dry ideal gross heating values (BTU/scf at 14.73 psia, 60 F) & relative density
@@ -56,10 +57,15 @@ def evaluate_aga3_orifice(
     if hw < 0.0 or pf <= 0.0 or cp <= 0.0 or hrs <= 0.0:
         raise ValueError("hw_in_h2o >= 0 and pf_psia, c_prime, hours > 0 required")
 
-    extension = math.sqrt(hw * pf)
+    hw_pf = hw * pf
+    if not math.isfinite(hw_pf):
+        raise ValueError("AGA 3 calculation overflowed (hw_in_h2o * pf_psia is non-finite)")
+    extension = math.sqrt(hw_pf)
     rate_scfh = cp * extension
     period_scf = rate_scfh * hrs
     period_mcf = period_scf / 1000.0
+    if not (math.isfinite(extension) and math.isfinite(rate_scfh) and math.isfinite(period_scf) and math.isfinite(period_mcf)):
+        raise ValueError("AGA 3 calculation overflowed to non-finite value")
     return {
         "standard": "AGA-3-Orifice",
         "hw_in_h2o": hw,
@@ -108,6 +114,16 @@ def evaluate_aga7_turbine_usm(
     temp_factor = tb_r / tf_r
     supercompressibility = z_b / z_f
     vb_scf = vf * pressure_factor * temp_factor * supercompressibility
+    vol_mcf = vb_scf / 1000.0
+    if not (
+        math.isfinite(pf_abs)
+        and math.isfinite(pressure_factor)
+        and math.isfinite(temp_factor)
+        and math.isfinite(supercompressibility)
+        and math.isfinite(vb_scf)
+        and math.isfinite(vol_mcf)
+    ):
+        raise ValueError("AGA 7 calculation overflowed to non-finite value")
     return {
         "standard": "AGA-7-AGA-9-Turbine-USM",
         "vf_acf": vf,
@@ -117,7 +133,7 @@ def evaluate_aga7_turbine_usm(
         "temperature_factor": round(temp_factor, 6),
         "supercompressibility_zb_over_zf": round(supercompressibility, 6),
         "vb_scf": round(vb_scf, 3),
-        "volume_mcf": round(vb_scf / 1000.0, 4),
+        "volume_mcf": round(vol_mcf, 4),
     }
 
 
@@ -169,6 +185,14 @@ def evaluate_gpa2172_gas_quality(
     hv_ideal_basis = hv_dry_ideal * water_vapor_factor
     hv_real = hv_ideal_basis / z_b
     mmbtu = vol * hv_real / 1000.0
+    if not (
+        math.isfinite(hv_dry_ideal)
+        and math.isfinite(water_vapor_factor)
+        and math.isfinite(hv_ideal_basis)
+        and math.isfinite(hv_real)
+        and math.isfinite(mmbtu)
+    ):
+        raise ValueError("GPA 2172 calculation overflowed to non-finite value")
     return {
         "standard": "GPA-2172+AGA-8",
         "pb_psia": pb,
@@ -199,11 +223,16 @@ def balance_gas_system(
     if lp_open < 0.0 or lp_close < 0.0 or lp_hv < 0.0:
         raise ValueError("line pack volumes and heating value must be non-negative")
 
+    if isinstance(receipts, (str, bytes)) or not isinstance(receipts, Iterable):
+        raise ValueError("receipts must be an iterable of dicts")
+    if isinstance(deliveries, (str, bytes)) or not isinstance(deliveries, Iterable):
+        raise ValueError("deliveries must be an iterable of dicts")
+
     rec_mcf = 0.0
     rec_mmbtu = 0.0
     for idx, item in enumerate(receipts):
-        if "mcf" not in item or "hv_btu_scf" not in item:
-            raise ValueError(f"receipts[{idx}] must include 'mcf' and 'hv_btu_scf'")
+        if not isinstance(item, Mapping) or "mcf" not in item or "hv_btu_scf" not in item:
+            raise ValueError(f"receipts[{idx}] must be a mapping with 'mcf' and 'hv_btu_scf'")
         mcf = _require_finite(item["mcf"], f"receipts[{idx}].mcf")
         hv = _require_finite(item["hv_btu_scf"], f"receipts[{idx}].hv_btu_scf")
         if mcf < 0.0 or hv < 0.0:
@@ -214,8 +243,8 @@ def balance_gas_system(
     del_mcf = 0.0
     del_mmbtu = 0.0
     for idx, item in enumerate(deliveries):
-        if "mcf" not in item or "hv_btu_scf" not in item:
-            raise ValueError(f"deliveries[{idx}] must include 'mcf' and 'hv_btu_scf'")
+        if not isinstance(item, Mapping) or "mcf" not in item or "hv_btu_scf" not in item:
+            raise ValueError(f"deliveries[{idx}] must be a mapping with 'mcf' and 'hv_btu_scf'")
         mcf = _require_finite(item["mcf"], f"deliveries[{idx}].mcf")
         hv = _require_finite(item["hv_btu_scf"], f"deliveries[{idx}].hv_btu_scf")
         if mcf < 0.0 or hv < 0.0:
@@ -230,6 +259,18 @@ def balance_gas_system(
     lg_mmbtu = (del_mmbtu + lp_close_mmbtu) - (rec_mmbtu + lp_open_mmbtu)
     denom_mcf = rec_mcf + lp_open
     lauf_pct = (lg_mcf / denom_mcf) * 100.0 if denom_mcf > 0 else 0.0
+    if not (
+        math.isfinite(rec_mcf)
+        and math.isfinite(del_mcf)
+        and math.isfinite(rec_mmbtu)
+        and math.isfinite(del_mmbtu)
+        and math.isfinite(lp_open_mmbtu)
+        and math.isfinite(lp_close_mmbtu)
+        and math.isfinite(lg_mcf)
+        and math.isfinite(lg_mmbtu)
+        and math.isfinite(lauf_pct)
+    ):
+        raise ValueError("Gas system balance overflowed to non-finite value")
     return {
         "receipts_mcf": round(rec_mcf, 4),
         "deliveries_mcf": round(del_mcf, 4),

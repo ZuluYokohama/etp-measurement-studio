@@ -498,7 +498,30 @@ def degree_preserving_null_graph(
     """Generate a deterministic degree-preserving null graph via Maslov-Sneppen edge swaps."""
     if isinstance(n_vertices, bool) or not isinstance(n_vertices, int) or n_vertices < 2:
         raise ValueError("n_vertices must be an integer >= 2.")
-    clean_edges = sorted({(min(int(u), int(v)), max(int(u), int(v))) for u, v in edges if u != v})
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be a non-bool integer.")
+    if isinstance(swaps_per_edge, bool) or not isinstance(swaps_per_edge, int) or swaps_per_edge < 0:
+        raise ValueError("swaps_per_edge must be a non-negative integer.")
+    validated_edges: set[tuple[int, int]] = set()
+    for idx, edge in enumerate(edges):
+        if not isinstance(edge, (tuple, list)) or len(edge) != 2:
+            raise ValueError(f"edges[{idx}] must be a 2-tuple (u, v).")
+        u_raw, v_raw = edge
+        if (
+            isinstance(u_raw, bool)
+            or isinstance(v_raw, bool)
+            or not isinstance(u_raw, (int, np.integer))
+            or not isinstance(v_raw, (int, np.integer))
+        ):
+            raise ValueError(f"edges[{idx}] endpoints must be non-bool integers.")
+        u, v = int(u_raw), int(v_raw)
+        if not (0 <= u < n_vertices) or not (0 <= v < n_vertices):
+            raise ValueError(
+                f"edges[{idx}]=({u}, {v}) contains vertex index out of bounds [0, {n_vertices - 1}]."
+            )
+        if u != v:
+            validated_edges.add((min(u, v), max(u, v)))
+    clean_edges = sorted(validated_edges)
     num_edges = len(clean_edges)
     if num_edges < 2 or n_vertices < 4:
         return clean_edges
@@ -610,6 +633,8 @@ def analyze_tda_zigzag(
 
     if isinstance(k_nn, bool) or not isinstance(k_nn, int) or k_nn < 1:
         raise ValueError(f"k_nn must be an integer >= 1, got {k_nn!r}.")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be a non-boolean integer, got {seed!r}.")
 
     clouds = [_validate_point_cloud(c, idx) for idx, c in enumerate(clouds_raw)]
     for idx, arr in enumerate(clouds):

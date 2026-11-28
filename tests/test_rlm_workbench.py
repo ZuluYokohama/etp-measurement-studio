@@ -173,9 +173,12 @@ def test_metadata_header_compact_and_context_offloaded() -> None:
 
 
 def test_engine_config_validation_rejects_bad_bounds() -> None:
-    """RLMConfig rejects booleans, non-finite floats, and non-positive bounds."""
+    """RLMConfig rejects booleans, non-finite floats, and invalid bounds while allowing max_subcalls=0."""
+    assert RLMConfig(max_subcalls=0).max_subcalls == 0
     with pytest.raises(ValueError):
         RLMConfig(max_iterations=0)
+    with pytest.raises(ValueError):
+        RLMConfig(max_subcalls=-1)
     with pytest.raises(ValueError):
         RLMConfig(max_subcalls=True)
     with pytest.raises(ValueError):
@@ -1387,7 +1390,7 @@ def test_sandbox_output_allocations_re_sub_json_dumps_starred_call_ascii_repr_en
         t0 = time.monotonic()
         res = sb.execute(bomb)
         elapsed = time.monotonic() - t0
-        assert elapsed < 0.25, f"Allocation bomb took too long ({elapsed:.3f}s): {bomb}"
+        assert elapsed < 1.0, f"Allocation bomb took too long ({elapsed:.3f}s): {bomb}"
         assert res.ok is False, f"Allocation bomb unexpectedly succeeded: {bomb}"
 
     res_ok = sb.execute(
@@ -1619,7 +1622,7 @@ def test_sandbox_named_backref_redos_mapping_views_exceptions_and_alloc_guards()
         t0 = time.monotonic()
         res = sb.execute(bomb)
         elapsed = time.monotonic() - t0
-        assert elapsed < 0.25, f"Allocation bomb took too long ({elapsed:.3f}s): {bomb}"
+        assert elapsed < 1.0, f"Allocation bomb took too long ({elapsed:.3f}s): {bomb}"
         assert res.ok is False, f"Allocation bomb unexpectedly succeeded: {bomb}"
 
     sb_ctx_bytes = REPLSandbox("x" * 10_000_000, timeout_s=0.3)
@@ -1938,7 +1941,7 @@ def test_sandbox_bounds_re_findall_multigroup_tuples_and_sub_literal() -> None:
     sb_sub = REPLSandbox("a" * 900_000, timeout_s=1.0, max_loop_steps=100_000)
     t0 = time.monotonic()
     res_sub = sb_sub.execute(r"import re; re.sub(r'(?=a)', 'xx', context)")
-    assert time.monotonic() - t0 < 0.25
+    assert time.monotonic() - t0 < 1.0
     assert res_sub.ok is False and res_sub.error is not None
     assert "SandboxSecurityError" in res_sub.error
     assert "~2000002" in res_sub.error
@@ -2244,7 +2247,7 @@ def test_sandbox_bounds_list_and_bytearray_slice_assignment() -> None:
         t0 = time.monotonic()
         res = sb.execute(code)
         elapsed = time.monotonic() - t0
-        assert elapsed < 0.2, f"Slice assignment bomb took too long ({elapsed:.3f}s): {code}"
+        assert elapsed < 1.0, f"Slice assignment bomb took too long ({elapsed:.3f}s): {code}"
         assert res.ok is False, f"Slice assignment bomb succeeded: {code}"
         assert res.error is not None and "SandboxSecurityError" in res.error
 

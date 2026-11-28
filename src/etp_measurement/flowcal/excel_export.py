@@ -73,9 +73,21 @@ def export_close_workbook(
         mf = _require_finite_num(tk["meter_factor"], f"ticket_rows[{idx}].meter_factor")
         ctpl = _require_finite_num(tk["ctpl"], f"ticket_rows[{idx}].ctpl")
         bsw = _require_finite_num(tk["bsw_pct"], f"ticket_rows[{idx}].bsw_pct")
-        gsv_exact = ind * mf * ctpl
-        nsv_exact = gsv_exact * (1.0 - bsw / 100.0)
-        nsv_by_sys_dir[(sid_safe, direction_safe)] = nsv_by_sys_dir.get((sid_safe, direction_safe), 0.0) + nsv_exact
+        if ind < 0.0:
+            raise ValueError(f"ticket_rows[{idx}].indicated_bbl must be non-negative (got {ind})")
+        if mf <= 0.0:
+            raise ValueError(f"ticket_rows[{idx}].meter_factor must be strictly positive (got {mf})")
+        if ctpl <= 0.0:
+            raise ValueError(f"ticket_rows[{idx}].ctpl must be strictly positive (got {ctpl})")
+        if not 0.0 <= bsw <= 100.0:
+            raise ValueError(f"ticket_rows[{idx}].bsw_pct must be within [0, 100] (got {bsw})")
+        gsv_exact = _require_finite_num(ind * mf * ctpl, f"ticket_rows[{idx}].gsv_bbl")
+        nsv_exact = _require_finite_num(gsv_exact * (1.0 - bsw / 100.0), f"ticket_rows[{idx}].nsv_bbl")
+        nsv_total = _require_finite_num(
+            nsv_by_sys_dir.get((sid_safe, direction_safe), 0.0) + nsv_exact,
+            f"nsv_by_sys_dir[({sid_safe}, {direction_safe})]",
+        )
+        nsv_by_sys_dir[(sid_safe, direction_safe)] = nsv_total
         status_safe = _sanitize_text_cell(tk.get("status", "original"))
         reason_safe = _sanitize_text_cell(tk.get("reason_code", ""))
         prepared_tickets.append(
@@ -126,9 +138,9 @@ def export_close_workbook(
         rec_nsv = nsv_by_sys_dir.get((sid_safe, "receipt"), 0.0)
         del_nsv = nsv_by_sys_dir.get((sid_safe, "delivery"), 0.0)
         close_nsv = nsv_by_sys_dir.get((sid_safe, "inventory_close"), 0.0)
-        gl_bbl = (del_nsv + close_nsv) - (open_nsv + rec_nsv)
-        input_nsv = open_nsv + rec_nsv
-        gl_pct = (gl_bbl / input_nsv) if input_nsv > 0.0 else 0.0
+        gl_bbl = _require_finite_num((del_nsv + close_nsv) - (open_nsv + rec_nsv), f"balance_rows[{idx - 2}].gl_bbl")
+        input_nsv = _require_finite_num(open_nsv + rec_nsv, f"balance_rows[{idx - 2}].input_nsv")
+        gl_pct = _require_finite_num((gl_bbl / input_nsv) if input_nsv > 0.0 else 0.0, f"balance_rows[{idx - 2}].gl_pct")
         flag = "EXPLAIN_REQUIRED" if abs(gl_pct) > thresh else "WITHIN_LIMIT"
         csv_bal_rows.append(
             [
@@ -245,9 +257,13 @@ def export_close_workbook(
             delta_bbl: Any = ""
             delta_pct: Any = ""
         else:
-            d_bbl = tk_nsv - sc_f
+            d_bbl = _require_finite_num(tk_nsv - sc_f, f"recon_rows[{idx - 2}].delta_bbl")
+            d_pct = _require_finite_num(
+                d_bbl / max(abs(tk_nsv), abs(sc_f), 1e-9),
+                f"recon_rows[{idx - 2}].delta_pct",
+            )
             delta_bbl = round(d_bbl, 6)
-            delta_pct = round(d_bbl / max(abs(tk_nsv), abs(sc_f), 1e-9), 8)
+            delta_pct = round(d_pct, 8)
         csv_rc_rows.append(
             [
                 tk_id,
@@ -272,6 +288,10 @@ def export_close_workbook(
         meter_id = _sanitize_text_cell(row["meter_id"])
         comp_mf = _require_finite_num(row["composite_meter_factor"], f"prover_rows[{idx - 2}].composite_meter_factor")
         rep_pct = _require_finite_num(row["repeatability_pct"], f"prover_rows[{idx - 2}].repeatability_pct")
+        if comp_mf <= 0.0:
+            raise ValueError(f"prover_rows[{idx - 2}].composite_meter_factor must be strictly positive (got {comp_mf})")
+        if rep_pct < 0.0:
+            raise ValueError(f"prover_rows[{idx - 2}].repeatability_pct must be non-negative (got {rep_pct})")
         prior = row.get("prior_meter_factor")
         prior_f = None if prior is None else _require_finite_num(prior, f"prover_rows[{idx - 2}].prior_meter_factor")
         shift_alert = bool(row.get("shift_alert", False))
@@ -289,7 +309,14 @@ def export_close_workbook(
             ]
         )
         ws_pv[f"F{idx}"].number_format = "0.00%"
-        mf_shift_val: Any = round((comp_mf - prior_f) / prior_f, 8) if (prior_f is not None and prior_f > 0.0) else ""
+        if prior_f is not None and prior_f > 0.0:
+            mf_shift_raw = _require_finite_num(
+                (comp_mf - prior_f) / prior_f,
+                f"prover_rows[{idx - 2}].mf_shift_pct",
+            )
+            mf_shift_val: Any = round(mf_shift_raw, 8)
+        else:
+            mf_shift_val = ""
         csv_pv_rows.append(
             [
                 prover_id,

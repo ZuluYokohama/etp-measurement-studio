@@ -94,6 +94,14 @@ def evaluate_ngl_volume(
     ctpl = ctl * cpl
     icv = iv * mf
     nsv_bbl = icv * ctpl
+    if not (
+        math.isfinite(ctl)
+        and math.isfinite(cpl)
+        and math.isfinite(ctpl)
+        and math.isfinite(icv)
+        and math.isfinite(nsv_bbl)
+    ):
+        raise ValueError("NGL volume calculation overflowed to non-finite value")
 
     return {
         "standard": "API-MPMS-11.2.2+11.2.4-TP27",
@@ -159,6 +167,13 @@ def convert_ngl_mass_to_volume(
 
     avg_lb_gal = (mass_lb / total_gal) if total_gal > 0 else 0.0
     avg_rd_60 = avg_lb_gal / 8.3372 if avg_lb_gal > 0 else 0.0
+    if not (
+        math.isfinite(total_gal)
+        and math.isfinite(total_bbl)
+        and math.isfinite(avg_lb_gal)
+        and math.isfinite(avg_rd_60)
+    ):
+        raise ValueError("NGL mass-to-volume calculation overflowed to non-finite value")
     return {
         "standard": "GPA-2145-MassToVolume",
         "total_mass_lb": round(mass_lb, 3),

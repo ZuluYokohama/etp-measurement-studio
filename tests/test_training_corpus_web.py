@@ -626,6 +626,78 @@ def test_web_r2_r3_r4_endpoints_and_strict_json_validation(tmp_path):
         assert ml_out["roc_auc"] >= 0.70
         assert "bayesian_uq" in ml_out
 
+        # 2b. ML train-eval with custom X/y and query_points
+        req_ml_custom = urllib.request.Request(
+            f"{base}/api/ml/train-eval",
+            data=json.dumps(
+                {
+                    "seed": 42,
+                    "n_samples": 240,
+                    "imbalance_ratio": 0.15,
+                    "include_uq": True,
+                    "X": [[1.0, 2.0], [1.2, 1.8], [-1.0, -2.0], [-1.2, -1.8]],
+                    "y": [1, 1, 0, 0],
+                    "query_points": [[0.0, 0.0], [1.1, 1.9]],
+                    "reject_cost_ratio": 0.25,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        ml_custom_out = json.loads(urllib.request.urlopen(req_ml_custom).read().decode("utf-8"))
+        assert len(ml_custom_out["bayesian_uq"]["gp_mean"]) == 2
+        assert ml_custom_out["bayesian_uq"]["reject_details"]["threshold"] == pytest.approx(0.75)
+
+        # 2c. ML train-eval with low imbalance_ratio (0.02, 0.04) and include_uq=True/False
+        def _reject_non_finite_const(constant: str) -> None:
+            raise ValueError(f"Non-finite constant {constant!r}")
+
+        req_ml_low_no_uq = urllib.request.Request(
+            f"{base}/api/ml/train-eval",
+            data=json.dumps({"seed": 42, "n_samples": 600, "imbalance_ratio": 0.02, "include_uq": False}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ml_low_no_uq) as resp_no_uq:
+            assert resp_no_uq.status == 200
+            ml_low_no_uq = json.loads(resp_no_uq.read().decode("utf-8"), parse_constant=_reject_non_finite_const)
+        assert "bayesian_uq" not in ml_low_no_uq
+        json.dumps(ml_low_no_uq, allow_nan=False)
+
+        req_ml_low_02 = urllib.request.Request(
+            f"{base}/api/ml/train-eval",
+            data=json.dumps({"seed": 42, "n_samples": 600, "imbalance_ratio": 0.02, "include_uq": True}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ml_low_02) as resp_02:
+            assert resp_02.status == 200
+            ml_low_02 = json.loads(resp_02.read().decode("utf-8"), parse_constant=_reject_non_finite_const)
+        assert "bayesian_uq" in ml_low_02
+        assert ml_low_02["leakage_verified"] is True
+        assert ml_low_02["roc_auc"] == pytest.approx(ml_low_no_uq["roc_auc"])
+        assert ml_low_02["macro_f1"] == pytest.approx(ml_low_no_uq["macro_f1"])
+        json.dumps(ml_low_02, allow_nan=False)
+
+        req_ml_low_04 = urllib.request.Request(
+            f"{base}/api/ml/train-eval",
+            data=json.dumps({"seed": 42, "n_samples": 600, "imbalance_ratio": 0.04, "include_uq": True}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ml_low_04) as resp_04:
+            assert resp_04.status == 200
+            ml_low_04 = json.loads(resp_04.read().decode("utf-8"), parse_constant=_reject_non_finite_const)
+        assert "bayesian_uq" in ml_low_04
+        assert ml_low_04["leakage_verified"] is True
+        json.dumps(ml_low_04, allow_nan=False)
+
         # 3. RLM investigate
         scada_log = "\n".join(
             [
@@ -650,6 +722,14 @@ def test_web_r2_r3_r4_endpoints_and_strict_json_validation(tmp_path):
             ("/api/analytics/kernel", b'{"mode": "kernel"}'),
             ("/api/ml/train-eval", b'{"seed": true, "n_samples": 200}'),
             ("/api/ml/train-eval", b'{"imbalance_ratio": 2.0}'),
+            ("/api/ml/train-eval", b'{"include_uq": true, "X": [[1.0, 2.0], [1.5, 2.5], [-1.0, -2.0], [-1.5, -2.5]]}'),
+            ("/api/ml/train-eval", b'{"include_uq": true, "y": [0, 1, 0, 1]}'),
+            ("/api/ml/train-eval", b'{"include_uq": true, "query_points": [[1.0, 2.0]]}'),
+            ("/api/ml/train-eval", b'{"include_uq": true, "X": [[1.0, 2.0], [3.0]], "y": [0, 1]}'),
+            (
+                "/api/ml/train-eval",
+                b'{"include_uq": true, "X": [[1.0, 2.0], [1.5, 2.5], [-1.0, -2.0], [-1.5, -2.5]], "y": [0, 0, 0, 0]}',
+            ),
             ("/api/rlm/investigate", b'{"query": "missing context"}'),
             ("/api/rlm/investigate", b'{"context": "log", "query": "   "}'),
         ):

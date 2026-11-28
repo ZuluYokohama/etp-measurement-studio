@@ -40,6 +40,31 @@ def _validate_int_no_bool(value: Any, name: str) -> int:
     return int(value)
 
 
+def _validate_1d_real_array(data: Any, name: str, expected_len: int) -> np.ndarray:
+    """Validate a 1D finite real numeric sequence/array of length ``expected_len``, rejecting booleans and None."""
+    if data is None or isinstance(data, (str, bytes)):
+        raise ValueError(f"{name} must be a 1D numeric sequence")
+    if isinstance(data, np.ndarray):
+        if data.dtype == np.bool_:
+            raise ValueError(f"{name} must not have boolean dtype")
+        if data.dtype == object or not np.issubdtype(data.dtype, np.number) or np.issubdtype(data.dtype, np.complexfloating):
+            items = data.tolist()
+        else:
+            arr = np.asarray(data, dtype=np.float64)
+            if arr.ndim != 1 or arr.shape[0] != expected_len:
+                raise ValueError(f"{name} must be 1D with same length as X")
+            if not np.all(np.isfinite(arr)):
+                raise ValueError(f"{name} contains NaN or Inf")
+            return arr
+    else:
+        items = list(data)
+    vals = [_validate_real_no_bool(v, f"{name}[{i}]") for i, v in enumerate(items)]
+    arr = np.asarray(vals, dtype=np.float64)
+    if arr.ndim != 1 or arr.shape[0] != expected_len:
+        raise ValueError(f"{name} must be 1D with same length as X")
+    return arr
+
+
 def _validate_2d_array(data: Any, name: str, expected_cols: int | None = None, min_rows: int = 1) -> np.ndarray:
     """Validate and convert ``data`` into a finite 2D ``float64`` array, rejecting booleans."""
     if data is None:
@@ -124,8 +149,13 @@ def _standardize_with_guard(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.n
     """Center and scale ``X`` with a zero-variance guard (constant columns use scale=1.0)."""
     mean = np.mean(X, axis=0)
     raw_std = np.std(X, axis=0)
+    if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(raw_std))):
+        raise ValueError("Feature mean or standard deviation overflowed to non-finite value")
     std = np.where(raw_std < 1e-8, 1.0, raw_std)
-    return (X - mean) / std, mean, std
+    out = (X - mean) / std
+    if not np.all(np.isfinite(out)):
+        raise ValueError("Standardized features contain non-finite values")
+    return out, mean, std
 
 
 def beta_binomial_posterior(
@@ -259,13 +289,18 @@ class LogSumExpGaussianNB:
         n_classes = classes.shape[0]
         n_features = X_arr.shape[1]
 
-        global_var = np.nanvar(X_arr, axis=0)
-        global_var = np.where(np.isfinite(global_var), global_var, 1.0)
+        has_finite = np.any(np.isfinite(X_arr), axis=0)
+        global_var = np.full(n_features, 1.0, dtype=np.float64)
+        global_mean = np.zeros(n_features, dtype=np.float64)
+        if np.any(has_finite):
+            global_mean[has_finite] = np.nanmean(X_arr[:, has_finite], axis=0)
+            global_var[has_finite] = np.nanvar(X_arr[:, has_finite], axis=0)
+            if not (np.all(np.isfinite(global_mean[has_finite])) and np.all(np.isfinite(global_var[has_finite]))):
+                raise ValueError("Feature statistics overflowed to non-finite value in LogSumExpGaussianNB")
         max_global_var = float(np.max(global_var)) if global_var.size > 0 else 1.0
         var_floor = max(self.var_smoothing * max(max_global_var, 1.0), 1e-6)
-
-        global_mean = np.nanmean(X_arr, axis=0)
-        global_mean = np.where(np.isfinite(global_mean), global_mean, 0.0)
+        if not math.isfinite(var_floor):
+            raise ValueError("Variance floor overflowed to non-finite value in LogSumExpGaussianNB")
 
         theta = np.empty((n_classes, n_features), dtype=np.float64)
         var = np.empty((n_classes, n_features), dtype=np.float64)
@@ -274,10 +309,17 @@ class LogSumExpGaussianNB:
         for idx, cls in enumerate(classes):
             Xc = X_arr[y_arr == cls]
             counts[idx] = float(Xc.shape[0])
-            cls_mean = np.nanmean(Xc, axis=0)
-            cls_var = np.nanvar(Xc, axis=0)
-            theta[idx] = np.where(np.isfinite(cls_mean), cls_mean, global_mean)
-            cls_var = np.where(np.isfinite(cls_var), cls_var, global_var)
+            cls_has_finite = np.any(np.isfinite(Xc), axis=0)
+            cls_mean = global_mean.copy()
+            cls_var = global_var.copy()
+            if np.any(cls_has_finite):
+                cm = np.nanmean(Xc[:, cls_has_finite], axis=0)
+                cv = np.nanvar(Xc[:, cls_has_finite], axis=0)
+                if not (np.all(np.isfinite(cm)) and np.all(np.isfinite(cv))):
+                    raise ValueError("Class feature statistics overflowed to non-finite value in LogSumExpGaussianNB")
+                cls_mean[cls_has_finite] = cm
+                cls_var[cls_has_finite] = cv
+            theta[idx] = cls_mean
             var[idx] = np.maximum(cls_var, var_floor)
 
         priors = (counts + self.dirichlet_alpha) / (float(X_arr.shape[0]) + n_classes * self.dirichlet_alpha)
@@ -307,11 +349,19 @@ class LogSumExpGaussianNB:
             x_obs = row[obs]
             mean_obs = self.theta_[:, obs]
             var_obs = self.var_[:, obs]
-            ll = -0.5 * np.sum(log_2pi + np.log(var_obs) + ((x_obs[None, :] - mean_obs) ** 2) / var_obs, axis=1)
+            sq_diff = (x_obs[None, :] - mean_obs) ** 2
+            if not np.all(np.isfinite(sq_diff)):
+                raise ValueError("Squared feature residual overflowed to non-finite value in LogSumExpGaussianNB")
+            ll = -0.5 * np.sum(log_2pi + np.log(var_obs) + sq_diff / var_obs, axis=1)
             joint_log[i] = self.class_log_prior_ + ll
 
+        if not np.all(np.isfinite(joint_log)):
+            raise ValueError("Joint log-probabilities overflowed to non-finite value in LogSumExpGaussianNB")
         log_norm = logsumexp(joint_log, axis=1, keepdims=True)
-        return joint_log - log_norm
+        out = joint_log - log_norm
+        if not np.all(np.isfinite(out)):
+            raise ValueError("Posterior log-probabilities contain non-finite values in LogSumExpGaussianNB")
+        return out
 
     def predict_proba(self, X: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
         """Compute calibrated class posterior probabilities summing to 1.0 per sample."""
@@ -597,11 +647,7 @@ class GaussianProcessDriftRegressor:
     ) -> GaussianProcessDriftRegressor:
         """Fit exact GP posterior with escalating Cholesky jitter for collocated points."""
         X_arr = _validate_2d_array(X, "X")
-        y_arr = np.asarray(y, dtype=np.float64)
-        if y_arr.ndim != 1 or y_arr.shape[0] != X_arr.shape[0]:
-            raise ValueError("y must be 1D with same length as X")
-        if not np.all(np.isfinite(y_arr)):
-            raise ValueError("y contains NaN or Inf")
+        y_arr = _validate_1d_real_array(y, "y", X_arr.shape[0])
 
         X_std, mean, std = _standardize_with_guard(X_arr)
         self.x_mean_ = mean
@@ -652,9 +698,13 @@ class GaussianProcessDriftRegressor:
             raise ValueError("GaussianProcessDriftRegressor must be fitted before predict")
         Xq_arr = _validate_2d_array(X_query, "X_query", expected_cols=self.X_train_std_.shape[1])
         Xq_std = (Xq_arr - self.x_mean_) / self.x_std_
+        if not np.all(np.isfinite(Xq_std)):
+            raise ValueError("Standardized query features contain non-finite values")
 
         K_star = self._compute_kernel(Xq_std, self.X_train_std_)
         mean = self.y_mean_ + K_star @ self.alpha_
+        if not np.all(np.isfinite(mean)):
+            raise ValueError("GP predictive mean contains non-finite values")
         if not return_std:
             return mean
 
@@ -665,6 +715,8 @@ class GaussianProcessDriftRegressor:
         latent_var = np.maximum(k_diag - np.sum(V**2, axis=0), 0.0)
         total_var = latent_var + self.noise_var + self.used_jitter_
         std = np.sqrt(np.maximum(total_var, max(self.used_jitter_, 1e-9)))
+        if not np.all(np.isfinite(std)):
+            raise ValueError("GP predictive std contains non-finite values")
         return mean, std
 
 
@@ -707,15 +759,23 @@ class GaussianMixtureEM:
         first = int(rng.integers(0, n))
         centers[0] = X[first]
         min_d2 = np.sum((X - centers[0]) ** 2, axis=1)
+        if not np.all(np.isfinite(min_d2)):
+            raise ValueError("Squared distances overflowed to non-finite value in K-means++ initialization")
         for c in range(1, k):
             total_d2 = float(np.sum(min_d2))
+            if not math.isfinite(total_d2):
+                raise ValueError("Total squared distance overflowed to non-finite value in K-means++ initialization")
             if total_d2 <= 1e-15:
                 idx = int(rng.integers(0, n))
             else:
                 probs = min_d2 / total_d2
+                if not np.all(np.isfinite(probs)):
+                    raise ValueError("Sampling probabilities became non-finite in K-means++ initialization")
                 idx = int(rng.choice(n, p=probs))
             centers[c] = X[idx]
             d2_new = np.sum((X - centers[c]) ** 2, axis=1)
+            if not np.all(np.isfinite(d2_new)):
+                raise ValueError("Squared distances overflowed to non-finite value in K-means++ initialization")
             min_d2 = np.minimum(min_d2, d2_new)
         return centers
 
@@ -771,9 +831,13 @@ class GaussianMixtureEM:
         log_w = np.log(np.maximum(weights, 1e-300))
         for k in range(k_cnt):
             log_joint[:, k] = log_w[k] + self._log_mvn(X, means[k], covs[k])
+        if not np.all(np.isfinite(log_joint)):
+            raise ValueError("Log-joint density overflowed to non-finite value in GaussianMixtureEM")
         log_norm = logsumexp(log_joint, axis=1, keepdims=True)
         resp = np.exp(log_joint - log_norm)
         data_ll = float(np.sum(log_norm))
+        if not (np.all(np.isfinite(resp)) and math.isfinite(data_ll)):
+            raise ValueError("Responsibilities or log-likelihood became non-finite in GaussianMixtureEM")
         return resp, data_ll
 
     def fit(self, X: Sequence[Sequence[float]] | np.ndarray) -> GaussianMixtureEM:
@@ -784,12 +848,16 @@ class GaussianMixtureEM:
         rng = np.random.default_rng(self.seed)
 
         x_bar = np.mean(X_arr, axis=0)
+        if not np.all(np.isfinite(x_bar)):
+            raise ValueError("Sample mean overflowed to non-finite value in GaussianMixtureEM")
         weights = np.full(k_cnt, 1.0 / k_cnt, dtype=np.float64)
         means = self._kmeans_pp_init(X_arr, k_cnt, rng)
         base_cov = np.cov(X_arr, rowvar=False, bias=True)
         if base_cov.ndim == 0:
             base_cov = np.array([[float(base_cov)]], dtype=np.float64)
         base_cov = base_cov + self.reg_covar * np.eye(d, dtype=np.float64)
+        if not np.all(np.isfinite(base_cov)):
+            raise ValueError("Sample covariance overflowed to non-finite value in GaussianMixtureEM")
         covs = np.repeat(base_cov[None, :, :], k_cnt, axis=0)
 
         kappa_0 = 1e-3
@@ -800,7 +868,10 @@ class GaussianMixtureEM:
 
         resp, data_ll = self._e_step(X_arr, weights, means, covs)
         prior_lp = self._niw_log_prior(weights, means, covs, x_bar, kappa_0, nu_0, lam, alpha_0)
-        trace: list[float] = [float(data_ll + prior_lp)]
+        init_fe = float(data_ll + prior_lp)
+        if not math.isfinite(init_fe):
+            raise ValueError("Variational free energy overflowed to non-finite value in GaussianMixtureEM")
+        trace: list[float] = [init_fe]
 
         for _ in range(self.max_iter):
             nk = np.sum(resp, axis=0)
@@ -812,11 +883,15 @@ class GaussianMixtureEM:
                 scatter = (diff.T * r_k) @ diff
                 mean_shift = np.outer(means[k] - x_bar, means[k] - x_bar)
                 cov_k = (scatter + kappa_0 * mean_shift + lam * eye_d) / (nk[k] + nu_0 + 1.0)
+                if not np.all(np.isfinite(cov_k)):
+                    raise ValueError("Component covariance overflowed to non-finite value in GaussianMixtureEM")
                 covs[k] = 0.5 * (cov_k + cov_k.T)
 
             resp, data_ll = self._e_step(X_arr, weights, means, covs)
             prior_lp = self._niw_log_prior(weights, means, covs, x_bar, kappa_0, nu_0, lam, alpha_0)
             free_energy = float(data_ll + prior_lp)
+            if not math.isfinite(free_energy):
+                raise ValueError("Variational free energy overflowed to non-finite value in GaussianMixtureEM")
             prev = trace[-1]
             trace.append(free_energy)
             if abs(free_energy - prev) <= self.tol:
@@ -861,6 +936,8 @@ class MixtureOfExpertsEM:
         self.gating_weights_: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self.expert_weights_: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self.expert_vars_: np.ndarray = np.empty(0, dtype=np.float64)
+        self.feature_mean_: np.ndarray = np.empty(0, dtype=np.float64)
+        self.feature_std_: np.ndarray = np.empty(0, dtype=np.float64)
         self.free_energy_trace_: list[float] = []
 
     @staticmethod
@@ -886,16 +963,26 @@ class MixtureOfExpertsEM:
         log_gate = self._softmax_log_probs(Xb, V)
         preds = Xb @ W.T
         resid = y[:, None] - preds
-        log_exp = -0.5 * (math.log(2.0 * math.pi) + np.log(sig2)[None, :] + (resid**2) / sig2[None, :])
+        resid_sq = resid**2
+        if not (np.all(np.isfinite(log_gate)) and np.all(np.isfinite(resid_sq))):
+            raise ValueError("Gating logits or squared residuals overflowed to non-finite value in MixtureOfExpertsEM")
+        log_exp = -0.5 * (math.log(2.0 * math.pi) + np.log(sig2)[None, :] + resid_sq / sig2[None, :])
         log_joint = log_gate + log_exp
+        if not np.all(np.isfinite(log_joint)):
+            raise ValueError("Joint log-likelihood overflowed to non-finite value in MixtureOfExpertsEM")
         log_norm = logsumexp(log_joint, axis=1, keepdims=True)
         resp = np.exp(log_joint - log_norm)
 
-        # Exact MAP priors: Gaussian on V, W (scaled by sig2), Inv-Gamma(alpha/2, alpha/2) on sig2
+        # Exact MAP priors: Gaussian on V, W (with positive bias ridge, scaled by sig2), Inv-Gamma(alpha/2, alpha/2) on sig2
+        bias_reg = max(1e-8, self.reg_alpha * 1e-4)
         var_prior = float(np.sum((0.5 * self.reg_alpha + 1.0) * np.log(sig2) + 0.5 * self.reg_alpha / sig2))
-        w_prior = 0.5 * self.reg_alpha * float(np.sum(np.sum(W[:, 1:] ** 2, axis=1) / sig2))
+        w_prior = 0.5 * float(
+            np.sum((bias_reg * (W[:, 0] ** 2) + self.reg_alpha * np.sum(W[:, 1:] ** 2, axis=1)) / sig2)
+        )
         v_prior = 0.5 * self.reg_alpha * float(np.sum(V**2))
         obj = float(np.sum(log_norm)) - v_prior - w_prior - var_prior
+        if not (np.all(np.isfinite(resp)) and math.isfinite(obj)):
+            raise ValueError("Responsibilities or variational objective became non-finite in MixtureOfExpertsEM")
         return resp, obj
 
     def fit(
@@ -905,39 +992,56 @@ class MixtureOfExpertsEM:
     ) -> MixtureOfExpertsEM:
         """Fit MoE gating and linear-Gaussian experts via monotone EM."""
         X_arr = _validate_2d_array(X, "X")
-        y_arr = np.asarray(y, dtype=np.float64)
-        if y_arr.ndim != 1 or y_arr.shape[0] != X_arr.shape[0] or not np.all(np.isfinite(y_arr)):
-            raise ValueError("y must be finite 1D matching X length")
+        y_arr = _validate_1d_real_array(y, "y", X_arr.shape[0])
+        X_scaled, feat_mean, feat_std = _standardize_with_guard(X_arr)
 
-        Xb = self._augment_bias(X_arr)
+        Xb = self._augment_bias(X_scaled)
         _, p = Xb.shape
         k_cnt = self.n_experts
         rng = np.random.default_rng(self.seed)
 
         V = rng.normal(0.0, 0.05, size=(p, k_cnt))
         W = rng.normal(0.0, 0.1, size=(k_cnt, p))
-        W[:, 0] = float(np.mean(y_arr))
-        y_var = max(float(np.var(y_arr)), 1e-2)
+        y_mean = float(np.mean(y_arr))
+        y_var_raw = float(np.var(y_arr))
+        if not (math.isfinite(y_mean) and math.isfinite(y_var_raw)):
+            raise ValueError("Target mean or variance overflowed to non-finite value in MixtureOfExpertsEM")
+        W[:, 0] = y_mean
+        y_var = max(y_var_raw, 1e-2)
         sig2 = np.full(k_cnt, y_var, dtype=np.float64)
 
         resp, obj = self._e_step_and_objective(Xb, y_arr, V, W, sig2)
         trace = [obj]
 
-        reg_diag = np.diag([0.0] + [self.reg_alpha] * (p - 1))
+        bias_reg = max(1e-8, self.reg_alpha * 1e-4)
+        reg_vec = np.array([bias_reg] + [self.reg_alpha] * (p - 1), dtype=np.float64)
+        reg_diag = np.diag(reg_vec)
 
         for _ in range(self.max_iter):
             # M-step 1: closed-form ridge WLS + conjugate variance for each expert
             for k in range(k_cnt):
                 r_k = resp[:, k]
                 nk = float(np.sum(r_k))
-                A = (Xb.T * r_k) @ Xb + reg_diag
-                b = (Xb.T * r_k) @ y_arr
-                W[k] = np.linalg.solve(A, b)
+                if nk <= 1e-12:
+                    W[k] = np.zeros(p, dtype=np.float64)
+                else:
+                    A = (Xb.T * r_k) @ Xb + reg_diag
+                    b = (Xb.T * r_k) @ y_arr
+                    if not (np.all(np.isfinite(A)) and np.all(np.isfinite(b))):
+                        raise ValueError(
+                            "Expert WLS normal equations overflowed to non-finite value in MixtureOfExpertsEM"
+                        )
+                    try:
+                        W[k] = np.linalg.solve(A, b)
+                    except np.linalg.LinAlgError:
+                        W[k], _, _, _ = np.linalg.lstsq(A, b, rcond=None)
                 resid = y_arr - Xb @ W[k]
                 rss = float(np.sum(r_k * (resid**2)))
-                sig2[k] = (rss + self.reg_alpha * float(np.sum(W[k, 1:] ** 2)) + self.reg_alpha) / (
-                    nk + self.reg_alpha + 2.0
-                )
+                w_reg_term = float(np.sum(reg_vec * (W[k] ** 2)))
+                sig2_k = (rss + w_reg_term + self.reg_alpha) / (nk + self.reg_alpha + 2.0)
+                if not math.isfinite(sig2_k):
+                    raise ValueError("Expert variance overflowed to non-finite value in MixtureOfExpertsEM")
+                sig2[k] = sig2_k
 
             # M-step 2: strictly concave gating update via L-BFGS-B
             def _gate_neg_obj(v_flat: np.ndarray) -> tuple[float, np.ndarray]:
@@ -949,6 +1053,8 @@ class MixtureOfExpertsEM:
                 return val, grad.ravel()
 
             opt = minimize(_gate_neg_obj, V.ravel(), jac=True, method="L-BFGS-B")
+            if not np.all(np.isfinite(opt.x)):
+                raise ValueError("Gating optimizer produced non-finite weights in MixtureOfExpertsEM")
             V = opt.x.reshape(p, k_cnt)
 
             resp, obj = self._e_step_and_objective(Xb, y_arr, V, W, sig2)
@@ -960,6 +1066,8 @@ class MixtureOfExpertsEM:
         self.gating_weights_ = V
         self.expert_weights_ = W
         self.expert_vars_ = sig2
+        self.feature_mean_ = feat_mean
+        self.feature_std_ = feat_std
         self.free_energy_trace_ = trace
         return self
 
@@ -968,12 +1076,20 @@ class MixtureOfExpertsEM:
         if self.gating_weights_.size == 0:
             raise ValueError("MixtureOfExpertsEM must be fitted before predict")
         X_arr = _validate_2d_array(X, "X", expected_cols=self.gating_weights_.shape[0] - 1)
-        Xb = self._augment_bias(X_arr)
-        pi = np.exp(self._softmax_log_probs(Xb, self.gating_weights_))
+        X_scaled = (X_arr - self.feature_mean_) / self.feature_std_
+        if not np.all(np.isfinite(X_scaled)):
+            raise ValueError("Standardized query features overflowed to non-finite value in MixtureOfExpertsEM")
+        Xb = self._augment_bias(X_scaled)
+        log_pi = self._softmax_log_probs(Xb, self.gating_weights_)
+        if not np.all(np.isfinite(log_pi)):
+            raise ValueError("Gating probabilities overflowed to non-finite value in MixtureOfExpertsEM")
+        pi = np.exp(log_pi)
         expert_means = Xb @ self.expert_weights_.T
         mean = np.sum(pi * expert_means, axis=1)
         second_moment = np.sum(pi * (self.expert_vars_[None, :] + expert_means**2), axis=1)
         var = np.maximum(second_moment - mean**2, 1e-12)
+        if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(var))):
+            raise ValueError("Predictive mean or variance overflowed to non-finite value in MixtureOfExpertsEM")
         return mean, var
 
 

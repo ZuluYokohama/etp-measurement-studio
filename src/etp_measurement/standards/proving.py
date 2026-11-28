@@ -185,7 +185,11 @@ def evaluate_proving_runs(
         cpl_m = m_eval["CPL"]
         prover_gsv = base_vol * cts_p * cps_p * ctl_p * cpl_p
         meter_gsv_unfactored = meter_iv * ctl_m * cpl_m
+        if not (math.isfinite(prover_gsv) and math.isfinite(meter_gsv_unfactored)) or meter_gsv_unfactored <= 0.0:
+            raise ValueError(f"run {run.run_number}: prover or meter GSV overflowed or non-positive")
         mf_i = prover_gsv / meter_gsv_unfactored
+        if not math.isfinite(mf_i) or mf_i <= 0.0:
+            raise ValueError(f"run {run.run_number}: meter factor overflowed or non-positive")
         mfs.append(mf_i)
         run_details.append(
             {
@@ -206,6 +210,8 @@ def evaluate_proving_runs(
     mf_min = min(mfs)
     mf_max = max(mfs)
     repeatability_pct = ((mf_max - mf_min) / mf_min) * 100.0
+    if not (math.isfinite(composite_mf) and math.isfinite(repeatability_pct)):
+        raise ValueError("Proving composite meter factor or repeatability overflowed to non-finite value")
     repeatability_passed = repeatability_pct <= rep_limit
 
     warnings: list[str] = []
@@ -220,6 +226,8 @@ def evaluate_proving_runs(
     shift_alert = False
     if prior_mf is not None:
         mf_shift_pct = ((composite_mf - prior_mf) / prior_mf) * 100.0
+        if not math.isfinite(mf_shift_pct):
+            raise ValueError("Proving meter factor shift overflowed to non-finite value")
         if abs(mf_shift_pct) > shf_limit:
             shift_alert = True
             warnings.append(

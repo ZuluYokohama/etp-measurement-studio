@@ -93,31 +93,39 @@ def ingest_and_clock_sync(
 def solve_endogenous_scales(t: np.ndarray, x: np.ndarray) -> dict[str, Any]:
     """op_02: Solve tau*, m*, MAD noise sigma_hat, SNR, W*, flat_tol*, and tick_s* from signal geometry."""
     n = len(x)
-    xc = x - float(np.mean(x))
-    v0 = float(np.dot(xc, xc))
+    max_abs = float(np.max(np.abs(x)))
+    scale = max_abs if max_abs > 0.0 else 1.0
+    x_unit = x / scale
+    x_mean_unit = float(np.mean(x_unit))
+    xc_unit = x_unit - x_mean_unit
+    v0_unit = float(np.dot(xc_unit, xc_unit))
+    if not (math.isfinite(x_mean_unit) and math.isfinite(v0_unit)):
+        raise ValueError("Signal scale statistics overflowed to non-finite value.")
 
     tau_star = 1
     max_lag = min(32, max(2, n // 4))
     for lag in range(1, max_lag):
         if n - 2 * lag < 3:
             break
-        if float(np.dot(xc[:-lag], xc[lag:])) <= v0 / math.e:
+        if float(np.dot(xc_unit[:-lag], xc_unit[lag:])) <= v0_unit / math.e:
             tau_star = lag
             break
 
     m_star = 2
     fnn_final = 0.0
     min_emb = 20 if n >= 32 else 6
+    emb_scale = scale if scale > 1e100 else 1.0
+    x_emb = x / emb_scale
     for m in range(2, 7):
         n_m = n - m * tau_star
         if n_m < min_emb:
             break
-        emb = np.column_stack([x[i * tau_star : i * tau_star + n_m] for i in range(m)])
+        emb = np.column_stack([x_emb[i * tau_star : i * tau_star + n_m] for i in range(m)])
         dist = np.linalg.norm(emb[:, None, :] - emb[None, :, :], axis=-1)
         np.fill_diagonal(dist, np.inf)
         nn = np.argmin(dist, axis=1)
         d_base = dist[np.arange(n_m), nn]
-        d_next = np.abs(x[m * tau_star : m * tau_star + n_m] - x[nn + m * tau_star])
+        d_next = np.abs(x_emb[m * tau_star : m * tau_star + n_m] - x_emb[nn + m * tau_star])
         fnn_rate = float(np.mean((d_next / np.maximum(d_base, 1e-12)) > 10.0))
         m_star = m
         fnn_final = fnn_rate
@@ -125,13 +133,22 @@ def solve_endogenous_scales(t: np.ndarray, x: np.ndarray) -> dict[str, Any]:
             break
 
     d2 = x[2:] - 2.0 * x[1:-1] + x[:-2]
+    if not np.all(np.isfinite(d2)):
+        raise ValueError("Second-difference d2 overflowed to non-finite value.")
     sigma_hat = float(1.4826 * np.median(np.abs(d2)) / math.sqrt(6.0))
-    snr = float(np.std(x) / max(sigma_hat, 1e-12))
+    std_x = float(np.std(xc_unit) * scale)
+    if not (math.isfinite(sigma_hat) and math.isfinite(std_x)):
+        raise ValueError("Signal dispersion statistics overflowed to non-finite value.")
+    snr = float(std_x / max(sigma_hat, 1e-12))
+    if not math.isfinite(snr):
+        raise ValueError("Signal-to-noise ratio overflowed to non-finite value.")
     lo_w = min(8, max(2, n // 2))
     hi_w = max(lo_w, n // 2)
     w_star = int(np.clip(round(12.0 * math.sqrt(max(snr, 0.0))), lo_w, hi_w))
     flat_tol_star = float(0.15 * sigma_hat)
     tick_s_star = float(np.median(np.diff(t)) / 1000.0)
+    if not (math.isfinite(flat_tol_star) and math.isfinite(tick_s_star)):
+        raise ValueError("Endogenous tolerance or tick scale overflowed to non-finite value.")
 
     return {
         "tau_star": int(tau_star),
@@ -191,8 +208,18 @@ def quantize_crossing_events(t: np.ndarray, x: np.ndarray, tick_s: float) -> dic
     if tick_val <= 0.0 or not math.isfinite(tick_val):
         raise ValueError(f"tick_s must be positive and finite, got {tick_s!r}.")
 
-    lvl = float(np.median(x))
-    cross_idx = np.where((x[:-1] - lvl) * (x[1:] - lvl) < 0.0)[0]
+    t_arr = _validate_1d_series(t, "t")
+    x_arr = _validate_1d_series(x, "x")
+    if len(t_arr) != len(x_arr):
+        raise ValueError(f"t length ({len(t_arr)}) != x length ({len(x_arr)}).")
+    if len(x_arr) < 2:
+        raise ValueError(f"quantize_crossing_events requires at least 2 samples, got {len(x_arr)}.")
+
+    max_abs = float(np.max(np.abs(x_arr)))
+    scale = max_abs if max_abs > 0.0 else 1.0
+    x_u = x_arr / scale
+    lvl_u = float(np.median(x_u))
+    cross_idx = np.where(np.sign(x_u[:-1] - lvl_u) * np.sign(x_u[1:] - lvl_u) < 0.0)[0]
     if len(cross_idx) == 0:
         return {
             "num_crossing_events": 0,
@@ -202,12 +229,17 @@ def quantize_crossing_events(t: np.ndarray, x: np.ndarray, tick_s: float) -> dic
             "monotone_ticks": True,
         }
 
-    denom = x[cross_idx + 1] - x[cross_idx]
+    denom = x_u[cross_idx + 1] - x_u[cross_idx]
     denom = np.where(np.abs(denom) < 1e-15, 1e-15, denom)
-    alpha = np.clip((lvl - x[cross_idx]) / denom, 0.0, 1.0)
-    t_events = t[cross_idx] + alpha * (t[cross_idx + 1] - t[cross_idx])
+    alpha = np.clip((lvl_u - x_u[cross_idx]) / denom, 0.0, 1.0)
+    t_events = t_arr[cross_idx] + alpha * (t_arr[cross_idx + 1] - t_arr[cross_idx])
+    if not np.all(np.isfinite(t_events)):
+        raise ValueError("Crossing event timestamps overflowed to non-finite value.")
 
-    raw_ticks = np.rint(t_events / tick_val)
+    with np.errstate(over="ignore", invalid="ignore"):
+        raw_ticks = np.rint(t_events / tick_val)
+    if not np.all(np.isfinite(raw_ticks)):
+        raise ValueError("Quantized event ticks overflowed to non-finite value.")
     if float(np.max(np.abs(raw_ticks))) > float(MAX_TICK_ABS):
         raise ValueError("Quantized event ticks exceed MAX_TICK_ABS (2^62).")
 
@@ -244,8 +276,13 @@ def recurrence_and_visibility_graphs(
         tau_use -= 1
 
     n_emb = n - (m_use - 1) * tau_use
-    emb = np.column_stack([x[i * tau_use : i * tau_use + n_emb] for i in range(m_use)])
+    max_abs = float(np.max(np.abs(x)))
+    rn_scale = max_abs if max_abs > 1e100 else 1.0
+    x_rn = x / rn_scale
+    emb = np.column_stack([x_rn[i * tau_use : i * tau_use + n_emb] for i in range(m_use)])
     dist = np.linalg.norm(emb[:, None, :] - emb[None, :, :], axis=-1)
+    if not np.all(np.isfinite(dist)):
+        raise ValueError("Recurrence distance matrix overflowed to non-finite value.")
     triu = dist[np.triu_indices(n_emb, k=1)]
 
     lo, hi = 0.02, 0.35
@@ -267,8 +304,10 @@ def recurrence_and_visibility_graphs(
         else:
             lo = mid
 
-    eps_star = float(np.quantile(triu, hi))
-    a_rn = ((dist <= eps_star) & (dist > 0.0)).astype(np.float64)
+    eps_star = float(np.quantile(triu, hi)) * rn_scale
+    if not math.isfinite(eps_star):
+        raise ValueError("Percolation radius eps_star overflowed to non-finite value.")
+    a_rn = ((dist <= float(np.quantile(triu, hi))) & (dist > 0.0)).astype(np.float64)
     deg = np.sum(a_rn, axis=1)
     l_rn = np.diag(deg) - a_rn
 
@@ -322,9 +361,15 @@ def recurrence_and_visibility_graphs(
 
 def _build_3channel_state(x: np.ndarray) -> np.ndarray:
     """Build deterministic 3-channel standardized trajectory from a non-constant 1D series."""
-    mean_x = float(np.mean(x))
-    std_x = max(float(np.std(x)), 1e-12)
-    x_glob = (x - mean_x) / std_x
+    max_abs = float(np.max(np.abs(x)))
+    scale = max_abs if max_abs > 1e100 else 1.0
+    x_s = x / scale
+    mean_x = float(np.mean(x_s))
+    raw_std = float(np.std(x_s - mean_x))
+    if not (math.isfinite(mean_x) and math.isfinite(raw_std)):
+        raise ValueError("Telemetry values overflowed during 3-channel standardization.")
+    std_x = max(raw_std, 1e-12)
+    x_glob = (x_s - mean_x) / std_x
 
     g1 = np.gradient(x_glob)
     if float(np.std(g1)) <= 1e-12:
@@ -610,7 +655,14 @@ def analyze_telemetry_kernel(
     n = len(x)
 
     # Clean handling for constant/flat telemetry streams
-    if float(np.ptp(x)) <= 1e-15 or float(np.std(x)) <= 1e-15:
+    x_max_abs = float(np.max(np.abs(x)))
+    x_scale_chk = x_max_abs if x_max_abs > 1e100 else 1.0
+    x_chk = x / x_scale_chk
+    ptp_val = float(np.ptp(x_chk))
+    std_val = float(np.std(x_chk))
+    if not (math.isfinite(ptp_val) and math.isfinite(std_val)):
+        raise ValueError("Telemetry values overflowed during range/std calculation.")
+    if ptp_val <= 1e-15 / x_scale_chk or std_val <= 1e-15 / x_scale_chk:
         w_flat = min(8, max(2, n // 2))
         return to_strict_json_native(
             {

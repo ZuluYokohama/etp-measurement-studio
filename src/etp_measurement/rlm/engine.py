@@ -34,6 +34,11 @@ _NULL_TOKENS: frozenset[str] = frozenset({"", "NULL", "NA", "N/A", "NAN", "NONE"
 _SUBCALL_LOCAL = threading.local()
 
 
+_MAX_TIMEOUT_S = 3600.0
+_MAX_ITERATIONS = 128
+_MAX_CONCURRENCY = 64
+
+
 @dataclass(frozen=True)
 class RLMConfig:
     """Configuration and resource limits for Recursive Language Model audit execution."""
@@ -47,25 +52,31 @@ class RLMConfig:
     max_loop_steps: int = 100_000
 
     def __post_init__(self) -> None:
-        """Validate all numeric bounds strictly, rejecting booleans, non-finite floats, and non-positives."""
-        int_fields = (
+        """Validate all numeric bounds strictly, allowing `max_subcalls >= 0` and bounded positive limits."""
+        positive_int_fields = (
             ("max_iterations", self.max_iterations),
             ("max_stdout_chars", self.max_stdout_chars),
-            ("max_subcalls", self.max_subcalls),
             ("max_concurrency", self.max_concurrency),
             ("max_ast_nodes", self.max_ast_nodes),
             ("max_loop_steps", self.max_loop_steps),
         )
-        for name, val in int_fields:
+        for name, val in positive_int_fields:
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
                 raise ValueError(f"{name} must be a positive integer, got {val!r}")
+        if self.max_iterations > _MAX_ITERATIONS:
+            raise ValueError(f"max_iterations must be <= {_MAX_ITERATIONS}, got {self.max_iterations!r}")
+        if self.max_concurrency > _MAX_CONCURRENCY:
+            raise ValueError(f"max_concurrency must be <= {_MAX_CONCURRENCY}, got {self.max_concurrency!r}")
+        if isinstance(self.max_subcalls, bool) or not isinstance(self.max_subcalls, int) or self.max_subcalls < 0:
+            raise ValueError(f"max_subcalls must be a non-negative integer, got {self.max_subcalls!r}")
         if (
             isinstance(self.timeout_s, bool)
             or not isinstance(self.timeout_s, (int, float))
             or not math.isfinite(float(self.timeout_s))
             or float(self.timeout_s) <= 0.0
+            or float(self.timeout_s) > _MAX_TIMEOUT_S
         ):
-            raise ValueError(f"timeout_s must be a finite positive number, got {self.timeout_s!r}")
+            raise ValueError(f"timeout_s must be in (0.0, {_MAX_TIMEOUT_S}], got {self.timeout_s!r}")
 
 
 @runtime_checkable
@@ -134,8 +145,9 @@ class HttpSubModelBackend:
             or not isinstance(timeout_s, (int, float))
             or not math.isfinite(float(timeout_s))
             or float(timeout_s) <= 0.0
+            or float(timeout_s) > _MAX_TIMEOUT_S
         ):
-            raise ValueError("timeout_s must be a finite positive number")
+            raise ValueError(f"timeout_s must be in (0.0, {_MAX_TIMEOUT_S}]")
         self.endpoint_url = endpoint_url
         self.model = model
         self.api_key = api_key
@@ -735,10 +747,260 @@ class DeterministicAuditBackend:
         return prompt
 
     @staticmethod
-    def _repl_code_for_query(query: str) -> str:
-        """Generate a clean AST-safe REPL script tailored to the audit query."""
+    def _pure_repl_code_for_query(query: str) -> str:
+        """Generate an AST-safe pure-REPL script (`max_subcalls=0`) without recursive sub-calls."""
         q_low = query.lower()
-        if "jsonl" in q_low or "episode" in q_low or "corpus" in q_low:
+        is_oolong_pairs = "oolong_pairs" in q_low or "unique sorted pairs" in q_low or "pairwise" in q_low
+        is_jsonl = (not is_oolong_pairs) and (
+            "jsonl" in q_low or "episode" in q_low or ("corpus" in q_low and "oolong" not in q_low)
+        )
+        is_oolong = (not is_oolong_pairs) and (not is_jsonl) and (
+            "oolong" in q_low or "classify" in q_low or "category counts" in q_low or "ledger" in q_low
+        )
+        if is_jsonl:
+            return (
+                "```repl\n"
+                "import json\n"
+                "raw_lines = [ln for ln in context.splitlines() if ln.strip()]\n"
+                "total_ep = 0\n"
+                "verified_ep = 0\n"
+                "cats = {}\n"
+                "for ln in raw_lines:\n"
+                "    try:\n"
+                "        obj = json.loads(ln)\n"
+                "    except Exception:\n"
+                "        continue\n"
+                "    if isinstance(obj, dict):\n"
+                "        total_ep += 1\n"
+                "        if obj.get('verified') is True:\n"
+                "            verified_ep += 1\n"
+                "        c = str(obj.get('category') or obj.get('standard') or 'unknown')\n"
+                "        cats[c] = cats.get(c, 0) + 1\n"
+                "audit_findings = {'total_episodes': total_ep, 'verified_episodes': verified_ep, 'categories': cats, 'summary': f'Counted {total_ep} JSONL episodes ({verified_ep} verified).'}\n"
+                "print('JSONL_EPISODES', audit_findings['total_episodes'])\n"
+                "```"
+            )
+        if is_oolong_pairs:
+            return (
+                "```repl\n"
+                "import math\n"
+                "text_body = context if isinstance(context, str) else str(context)\n"
+                "raw_lines = [ln.strip() for ln in text_body.splitlines() if ln.strip()]\n"
+                "null_toks = {'', 'NULL', 'NA', 'N/A', 'NAN', 'NONE'}\n"
+                "assets = {}\n"
+                "for ln in raw_lines:\n"
+                "    low = ln.lower()\n"
+                "    if low.startswith('date|') or low.startswith('date |'):\n"
+                "        continue\n"
+                "    parts = [p.strip() for p in ln.split('|')]\n"
+                "    if len(parts) < 6:\n"
+                "        continue\n"
+                "    aid = parts[1]\n"
+                "    role = parts[2].lower()\n"
+                "    entry = assets.setdefault(aid, {'discrepancy_breach': False, 'missing_rtd': False, 'sign_inversion': False})\n"
+                "    tv = None\n"
+                "    sv = None\n"
+                "    rv = None\n"
+                "    if parts[3].upper() not in null_toks:\n"
+                "        try:\n"
+                "            tv = float(parts[3])\n"
+                "            if not math.isfinite(tv):\n"
+                "                tv = None\n"
+                "        except ValueError:\n"
+                "            tv = None\n"
+                "    if parts[4].upper() not in null_toks:\n"
+                "        try:\n"
+                "            sv = float(parts[4])\n"
+                "            if not math.isfinite(sv):\n"
+                "                sv = None\n"
+                "        except ValueError:\n"
+                "            sv = None\n"
+                "    if parts[5].upper() not in null_toks:\n"
+                "        try:\n"
+                "            rv = float(parts[5])\n"
+                "            if not math.isfinite(rv):\n"
+                "                rv = None\n"
+                "        except ValueError:\n"
+                "            rv = None\n"
+                "    if rv is None or abs(rv + 999.25) < 1e-6:\n"
+                "        entry['missing_rtd'] = True\n"
+                "    if tv is None or sv is None:\n"
+                "        entry['discrepancy_breach'] = True\n"
+                "    else:\n"
+                "        denom = max(abs(tv), abs(sv), 1e-9)\n"
+                "        if abs(tv - sv) / denom > 0.0025:\n"
+                "            entry['discrepancy_breach'] = True\n"
+                "        if role == 'receipt' and sv < 0.0 < tv:\n"
+                "            entry['sign_inversion'] = True\n"
+                "qualifying = sorted(aid for aid, f in assets.items() if f['discrepancy_breach'] and f['missing_rtd'])\n"
+                "pairs = []\n"
+                "for i in range(len(qualifying)):\n"
+                "    for j in range(i + 1, len(qualifying)):\n"
+                "        pairs.append([qualifying[i], qualifying[j]])\n"
+                "audit_findings = {'pairs': pairs, 'pair_count': len(pairs), 'qualifying_assets': qualifying, 'summary': f'Found {len(pairs)} qualifying asset pairs.'}\n"
+                "print('PAIR_COUNT', len(pairs))\n"
+                "```"
+            )
+        if is_oolong:
+            return (
+                "```repl\n"
+                "import math\n"
+                "text_body = context if isinstance(context, str) else str(context)\n"
+                "raw_lines = [ln.strip() for ln in text_body.splitlines() if ln.strip()]\n"
+                "null_toks = {'', 'NULL', 'NA', 'N/A', 'NAN', 'NONE'}\n"
+                "counts = {'DEAD_CHANNEL': 0, 'MISSING_RTD': 0, 'STUCK_PRESSURE': 0, 'VARIANCE_BREACH': 0, 'RECONCILED': 0}\n"
+                "for ln in raw_lines:\n"
+                "    if ln.lower().startswith('record_id,'):\n"
+                "        continue\n"
+                "    parts = [p.strip() for p in ln.split(',')]\n"
+                "    if len(parts) < 6:\n"
+                "        continue\n"
+                "    tv = None\n"
+                "    sv = None\n"
+                "    temp_v = None\n"
+                "    if parts[2].upper() not in null_toks:\n"
+                "        try:\n"
+                "            tv = float(parts[2])\n"
+                "            if not math.isfinite(tv):\n"
+                "                tv = None\n"
+                "        except ValueError:\n"
+                "            tv = None\n"
+                "    if parts[3].upper() not in null_toks:\n"
+                "        try:\n"
+                "            sv = float(parts[3])\n"
+                "            if not math.isfinite(sv):\n"
+                "                sv = None\n"
+                "        except ValueError:\n"
+                "            sv = None\n"
+                "    if parts[4].upper() not in null_toks:\n"
+                "        try:\n"
+                "            temp_v = float(parts[4])\n"
+                "            if not math.isfinite(temp_v):\n"
+                "                temp_v = None\n"
+                "        except ValueError:\n"
+                "            temp_v = None\n"
+                "    pvals = []\n"
+                "    for ptok in parts[5].split(';'):\n"
+                "        pt = ptok.strip()\n"
+                "        if pt.upper() not in null_toks:\n"
+                "            try:\n"
+                "                pv = float(pt)\n"
+                "                if math.isfinite(pv):\n"
+                "                    pvals.append(pv)\n"
+                "            except ValueError:\n"
+                "                pass\n"
+                "    is_dead = (sv is not None and abs(sv + 999.25) < 1e-6) or (tv is not None and abs(tv + 999.25) < 1e-6)\n"
+                "    is_missing_rtd = temp_v is None\n"
+                "    is_stuck_press = len(pvals) >= 3 and (max(pvals) - min(pvals)) <= 1e-9 and abs(pvals[0]) > 1e-12\n"
+                "    is_variance = False\n"
+                "    if tv is not None and sv is not None:\n"
+                "        denom = max(abs(tv), abs(sv), 1e-9)\n"
+                "        is_variance = (abs(tv - sv) / denom) > 0.0025\n"
+                "    if is_dead:\n"
+                "        counts['DEAD_CHANNEL'] += 1\n"
+                "    elif is_missing_rtd:\n"
+                "        counts['MISSING_RTD'] += 1\n"
+                "    elif is_stuck_press:\n"
+                "        counts['STUCK_PRESSURE'] += 1\n"
+                "    elif is_variance:\n"
+                "        counts['VARIANCE_BREACH'] += 1\n"
+                "    else:\n"
+                "        counts['RECONCILED'] += 1\n"
+                "audit_findings = {'counts': counts, 'total_records': sum(counts.values()), 'batch_count': 0, 'summary': f'Classified {sum(counts.values())} ledger records.'}\n"
+                "print('OOLONG_TOTAL', audit_findings['total_records'])\n"
+                "```"
+            )
+        return (
+            "```repl\n"
+            "text_body = context if isinstance(context, str) else str(context)\n"
+            "raw_lines = [ln.strip() for ln in text_body.splitlines() if ln.strip()]\n"
+            "if not raw_lines:\n"
+            "    audit_findings = {'status': 'empty_context', 'line_count': 0, 'dead_assets': [], 'stuck_assets': [], 'missing_temp_assets': [], 'needle_hits': [], 'summary': 'Empty context; 0 anomalies detected.'}\n"
+            "    print('EMPTY_CONTEXT')\n"
+            "else:\n"
+            "    dead_set = set()\n"
+            "    stuck_set = set()\n"
+            "    miss_set = set()\n"
+            "    hits = []\n"
+            "    press_agg = {}\n"
+            "    temp_agg = {}\n"
+            "    line_count = 0\n"
+            "    hdr = None\n"
+            "    for ln in raw_lines:\n"
+            "        cols = [c.strip().lower() for c in ln.split(',')]\n"
+            "        if 'asset_id' in cols and len(cols) >= 4:\n"
+            "            ia = cols.index('asset_id')\n"
+            "            iv = cols.index('volume_bbl') if 'volume_bbl' in cols else ia + 2\n"
+            "            it = cols.index('temp_f') if 'temp_f' in cols else ia + 3\n"
+            "            ip = cols.index('pressure_psig') if 'pressure_psig' in cols else ia + 4\n"
+            "            hdr = (ia, iv, it, ip)\n"
+            "            continue\n"
+            "        line_count += 1\n"
+            "        if '-999.25' in ln or 'DEAD_CHANNEL_NEEDLE' in ln:\n"
+            "            hits.append(ln)\n"
+            "        parts = [p.strip() for p in ln.split(',')]\n"
+            "        if hdr is not None and len(parts) > max(hdr):\n"
+            "            ia, iv, it, ip = hdr\n"
+            "        elif len(parts) >= 6:\n"
+            "            ia, iv, it, ip = (1, 3, 4, 5) if (':' in parts[2] or parts[0].isdigit()) else (0, 2, 3, 4)\n"
+            "        else:\n"
+            "            continue\n"
+            "        aid = parts[ia]\n"
+            "        if 'STUCK_PRESSURE_SCAN' in ln:\n"
+            "            stuck_set.add(aid)\n"
+            "        if '-999.25' in (parts[iv], parts[it], parts[ip]) or 'DEAD_CHANNEL_NEEDLE' in ln:\n"
+            "            dead_set.add(aid)\n"
+            "        t_tok = parts[it].upper()\n"
+            "        if t_tok in {'', 'NULL', 'NA', 'N/A', 'NAN', 'NONE'}:\n"
+            "            miss_set.add(aid)\n"
+            "        else:\n"
+            "            try:\n"
+            "                tv = float(parts[it])\n"
+            "                cur_t = temp_agg.setdefault(aid, [tv, tv, 0])\n"
+            "                cur_t[0] = min(cur_t[0], tv)\n"
+            "                cur_t[1] = max(cur_t[1], tv)\n"
+            "                cur_t[2] += 1\n"
+            "            except ValueError:\n"
+            "                pass\n"
+            "        try:\n"
+            "            pv = float(parts[ip])\n"
+            "            if abs(pv + 999.25) > 1e-6:\n"
+            "                cur_p = press_agg.setdefault(aid, [pv, pv, 0, False])\n"
+            "                cur_p[0] = min(cur_p[0], pv)\n"
+            "                cur_p[1] = max(cur_p[1], pv)\n"
+            "                cur_p[2] += 1\n"
+            "                if abs(pv) > 1e-12:\n"
+            "                    cur_p[3] = True\n"
+            "        except ValueError:\n"
+            "            pass\n"
+            "    for aid, st in press_agg.items():\n"
+            "        if st[2] >= 3 and (st[1] - st[0]) <= 1e-9 and st[3]:\n"
+            "            stuck_set.add(aid)\n"
+            "    for aid, st in temp_agg.items():\n"
+            "        if st[2] >= 3 and (st[1] - st[0]) <= 1e-9:\n"
+            "            stuck_set.add(aid)\n"
+            "    dead_list = sorted(dead_set)\n"
+            "    stuck_list = sorted(stuck_set)\n"
+            "    miss_list = sorted(miss_set)\n"
+            "    audit_findings = {'line_count': line_count, 'dead_assets': dead_list, 'stuck_assets': stuck_list, 'missing_temp_assets': miss_list, 'needle_hits': hits[:10], 'summary': f'Dead={dead_list}, Stuck={stuck_list}, Lines={line_count}'}\n"
+            "    print('SCADA_AUDIT', audit_findings['summary'])\n"
+            "```"
+        )
+
+    @staticmethod
+    def _repl_code_for_query(query: str, *, pure_repl: bool = False) -> str:
+        """Generate a clean AST-safe REPL script tailored to the audit query."""
+        if pure_repl:
+            return DeterministicAuditBackend._pure_repl_code_for_query(query)
+        q_low = query.lower()
+        is_oolong_pairs = "oolong_pairs" in q_low or "unique sorted pairs" in q_low or "pairwise" in q_low
+        is_jsonl = (not is_oolong_pairs) and (
+            "jsonl" in q_low or "episode" in q_low or ("corpus" in q_low and "oolong" not in q_low)
+        )
+        is_oolong = (not is_oolong_pairs) and (not is_jsonl) and (
+            "oolong" in q_low or "classify" in q_low or "category counts" in q_low or "ledger" in q_low
+        )
+        if is_jsonl:
             return (
                 "```repl\n"
                 "import json\n"
@@ -762,7 +1024,7 @@ class DeterministicAuditBackend:
                 "print('JSONL_EPISODES', audit_findings['total_episodes'])\n"
                 "```"
             )
-        if "oolong_pairs" in q_low or "unique sorted pairs" in q_low or "pairwise" in q_low:
+        if is_oolong_pairs:
             return (
                 "```repl\n"
                 "import json\n"
@@ -788,7 +1050,7 @@ class DeterministicAuditBackend:
                 "print('PAIR_COUNT', len(pairs))\n"
                 "```"
             )
-        if "oolong" in q_low or "classify" in q_low or "category counts" in q_low or "ledger" in q_low:
+        if is_oolong:
             return (
                 "```repl\n"
                 "import json\n"
@@ -885,7 +1147,9 @@ class DeterministicAuditBackend:
         if "REPL_STDOUT:" in text and "VERIFICATION_ERROR:" not in text:
             return 'FINAL_VAR("audit_findings")'
         query = self._extract_query_from_root_prompt(text)
-        return self._repl_code_for_query(query)
+        first_line = text.splitlines()[0] if text else ""
+        pure_repl = "(max_subcalls=0; pure-REPL mode)" in first_line
+        return self._repl_code_for_query(query, pure_repl=pure_repl)
 
     def __call__(self, prompt_or_messages: Any, *args: Any, **kwargs: Any) -> str:
         """Delegate callable invocation to `complete()`."""
@@ -899,6 +1163,8 @@ def run_rlm_audit(
     config: RLMConfig | None = None,
 ) -> dict[str, Any]:
     """Execute an RLM external-context REPL audit loop with concurrent sub-calls and verification."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
     cfg = config or RLMConfig()
     active_backend: Any = backend if backend is not None else DeterministicAuditBackend()
     metadata = build_context_metadata(context)
@@ -960,11 +1226,18 @@ def run_rlm_audit(
         max_loop_steps=cfg.max_loop_steps,
     )
 
-    system_guide = (
-        "RLM external-context audit session. Inspect the `context` variable using ```repl``` blocks, "
-        "use `llm_query` or `llm_query_batch` for segment analysis, and conclude outside fenced code "
-        "with FINAL(...) or FINAL_VAR(\"var_name\")."
-    )
+    if cfg.max_subcalls == 0:
+        system_guide = (
+            "RLM external-context audit session (max_subcalls=0; pure-REPL mode). "
+            "Inspect the `context` variable using ```repl``` blocks without sub-calls, "
+            "and conclude outside fenced code with FINAL(...) or FINAL_VAR(\"var_name\")."
+        )
+    else:
+        system_guide = (
+            "RLM external-context audit session. Inspect the `context` variable using ```repl``` blocks, "
+            "use `llm_query` or `llm_query_batch` for segment analysis, and conclude outside fenced code "
+            "with FINAL(...) or FINAL_VAR(\"var_name\")."
+        )
     history_feedback: list[str] = []
     trace: list[dict[str, Any]] = []
     repl_executions = 0

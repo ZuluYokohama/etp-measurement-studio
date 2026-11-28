@@ -39,9 +39,9 @@ class BalanceAsset:
     active: bool = True
 
     def __post_init__(self) -> None:
-        if not self.asset_id.strip():
+        if not isinstance(self.asset_id, str) or not self.asset_id.strip():
             raise ValueError("asset_id must be non-empty")
-        if not self.system_id.strip():
+        if not isinstance(self.system_id, str) or not self.system_id.strip():
             raise ValueError("system_id must be non-empty")
         if self.role not in VALID_ROLES:
             raise ValueError(f"role {self.role!r} must be one of {VALID_ROLES}")
@@ -60,7 +60,7 @@ class BalanceGroupConfig:
     assets: tuple[BalanceAsset, ...]
 
     def __post_init__(self) -> None:
-        if not self.system_id.strip():
+        if not isinstance(self.system_id, str) or not self.system_id.strip():
             raise ValueError("system_id must be non-empty")
         if (
             isinstance(self.tolerance_pct, bool)
@@ -142,7 +142,7 @@ class BalanceConfigStore:
         """Change an asset's balance role (e.g. fixing a delivery meter wired as receipt)."""
         if new_role not in VALID_ROLES:
             raise ValueError(f"invalid role {new_role!r}")
-        if not actor.strip() or not reason_code.strip() or not description.strip():
+        if not all(isinstance(v, str) and v.strip() for v in (actor, reason_code, description)):
             raise ValueError("SOX-M01: actor, reason_code, and description are required for balance configuration edits")
         grp = self.groups[system_id]
         updated_assets: list[BalanceAsset] = []
@@ -201,7 +201,7 @@ class BalanceConfigStore:
         description: str,
     ) -> BalanceConfigRevision:
         """Move an asset between two distinct balance groups, marking both groups and ancestors stale and recording dual revisions."""
-        if not actor.strip() or not reason_code.strip() or not description.strip():
+        if not all(isinstance(v, str) and v.strip() for v in (actor, reason_code, description)):
             raise ValueError("SOX-M01: actor, reason_code, and description are required")
         if from_system_id == to_system_id:
             raise ValueError("from_system_id and to_system_id must be distinct")

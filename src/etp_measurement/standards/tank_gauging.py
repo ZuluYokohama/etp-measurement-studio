@@ -152,11 +152,11 @@ def evaluate_tank_static(spec: TankShellSpec, reading: TankGaugeReading) -> Tank
     if crit_low is not None and crit_high is not None and crit_low > crit_high:
         raise ValueError("roof_critical_low_ft cannot exceed roof_critical_high_ft")
 
-    tov = _interp(spec.strapping_points, innage_ft)
-    fw_bbl = _interp(spec.strapping_points, free_water_ft) if free_water_ft > 0.0 else 0.0
+    tov = _require_finite(_interp(spec.strapping_points, innage_ft), "tov_bbl")
+    fw_bbl = _require_finite(_interp(spec.strapping_points, free_water_ft), "free_water_bbl") if free_water_ft > 0.0 else 0.0
     if fw_bbl > tov:
         raise ValueError("free water volume cannot exceed total observed volume")
-    gov = tov - fw_bbl
+    gov = _require_finite(tov - fw_bbl, "gov_bbl")
 
     # API MPMS Ch. 12.1 shell temperature weighting: insulated = liquid temp, uninsulated = (7*Tl + Ta)/8
     if spec.insulated:
@@ -167,11 +167,11 @@ def evaluate_tank_static(spec: TankShellSpec, reading: TankGaugeReading) -> Tank
         if reading.ambient_temp_f is None:
             raise ValueError("ambient_temp_f is required for uninsulated tanks; silent fallback is forbidden")
         ambient_temp_f = _require_finite(reading.ambient_temp_f, "ambient_temp_f")
-        t_shell = (7.0 * liquid_temp_f + ambient_temp_f) / 8.0
+        t_shell = _require_finite((7.0 * liquid_temp_f + ambient_temp_f) / 8.0, "shell_temp_f")
 
-    dt = t_shell - shell_base_temp_f
+    dt = _require_finite(t_shell - shell_base_temp_f, "shell_temp_delta_f")
     a = alpha_shell_per_f
-    ctsh = 1.0 + 2.0 * a * dt + (a * a) * (dt * dt)
+    ctsh = _require_finite(1.0 + 2.0 * a * dt + (a * a) * (dt * dt), "ctsh")
 
     critical_zone = False
     if crit_low is not None and crit_high is not None:
@@ -196,18 +196,24 @@ def evaluate_tank_static(spec: TankShellSpec, reading: TankGaugeReading) -> Tank
         commodity_group=reading.commodity_group,
         manifest=manifest,
     )
-    ctl = float(res_11["CTL"])
-    rho_60_kg_m3 = float(res_11["rho_60_kg_m3"])
+    ctl = _require_finite(float(res_11["CTL"]), "ctl")
+    rho_60_kg_m3 = _require_finite(float(res_11["rho_60_kg_m3"]), "rho_60_kg_m3")
 
-    # Floating roof displacement adjustment (API 12.1.1): uses observed liquid density rho60 * CTL vs roof reference density
+    # Floating roof displacement adjustment (API 12.1.1): uses observed liquid density rho60 * CTL vs roof reference density.
+    # Empty or water-only tanks (gov <= 0.0) have no hydrocarbon liquid floating the roof.
     fra_bbl = 0.0
-    if floating_roof_weight_lb > 0.0 and (crit_low is None or innage_ft >= crit_low):
-        rho_obs_lb_gal = ((rho_60_kg_m3 * ctl) / 999.016) * 8.3372  # 999.016 kg/m^3 -> ~8.3372 lb/gal
-        rho_ref_lb_gal = (141.5 / (roof_ref_api60 + 131.5)) * 8.3372
-        fra_bbl = (floating_roof_weight_lb / 42.0) * (1.0 / rho_ref_lb_gal - 1.0 / rho_obs_lb_gal)
+    if gov > 0.0 and floating_roof_weight_lb > 0.0 and (crit_low is None or innage_ft >= crit_low):
+        rho_obs_lb_gal = _require_finite(((rho_60_kg_m3 * ctl) / 999.016) * 8.3372, "rho_obs_lb_gal")
+        rho_ref_lb_gal = _require_finite((141.5 / (roof_ref_api60 + 131.5)) * 8.3372, "rho_ref_lb_gal")
+        if rho_obs_lb_gal <= 0.0 or rho_ref_lb_gal <= 0.0:
+            raise ValueError("Floating-roof densities must be strictly positive and finite")
+        fra_bbl = _require_finite(
+            (floating_roof_weight_lb / 42.0) * (1.0 / rho_ref_lb_gal - 1.0 / rho_obs_lb_gal),
+            "fra_bbl",
+        )
 
-    gsv = (gov * ctsh + fra_bbl) * ctl
-    nsv = gsv * (1.0 - bsw_pct / 100.0)
+    gsv = _require_finite(max(0.0, (gov * ctsh + fra_bbl) * ctl), "gsv_bbl")
+    nsv = _require_finite(max(0.0, gsv * (1.0 - bsw_pct / 100.0)), "nsv_bbl")
     return TankMovementResult(
         tank_id=spec.tank_id,
         tov_bbl=tov,
@@ -231,7 +237,7 @@ def evaluate_tank_movement(
     """Evaluate opening and closing tank snapshots and return net parcel delta (closing - opening)."""
     open_res = evaluate_tank_static(spec, opening)
     close_res = evaluate_tank_static(spec, closing)
-    delta_nsv = close_res.nsv_bbl - open_res.nsv_bbl
+    delta_nsv = _require_finite(close_res.nsv_bbl - open_res.nsv_bbl, "net_inventory_change_nsv_bbl")
     return {
         "tank_id": spec.tank_id,
         "opening": open_res.to_dict(),

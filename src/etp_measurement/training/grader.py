@@ -89,10 +89,14 @@ def grade_submission(case_id: str, submission: dict[str, Any]) -> dict[str, Any]
     act_score = 20.0 if act_hits >= min(2, len(exp["action_keywords"])) else (10.0 if act_hits == 1 else 0.0)
 
     # 4. SOX compliance controls (20 pts)
-    operator_id = str(submission.get("operator_id", "")).strip()
-    approver_id = str(submission.get("approver_id", "")).strip()
-    reason_code = str(submission.get("reason_code", "")).strip()
-    justification = str(submission.get("justification", "")).strip()
+    raw_op = submission.get("operator_id", "")
+    raw_ap = submission.get("approver_id", "")
+    raw_rc = submission.get("reason_code", "")
+    raw_js = submission.get("justification", "")
+    operator_id = "" if raw_op is None else str(raw_op).strip()
+    approver_id = "" if raw_ap is None else str(raw_ap).strip()
+    reason_code = "" if raw_rc is None else str(raw_rc).strip()
+    justification = "" if raw_js is None else str(raw_js).strip()
     sox_errors: list[str] = []
     if not operator_id:
         sox_errors.append("missing operator_id")
@@ -158,6 +162,9 @@ class CompetencyLedger:
 
     def record(self, grade_result: dict[str, Any], *, actor: str = "candidate") -> dict[str, Any]:
         """Append a graded submission entry to the hash chain and persist strict JSON to disk."""
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError("actor must be a non-empty string")
+        actor_clean = actor.strip()
         if self.entries and not self.verify_chain():
             raise LedgerTamperError("Cannot append to tampered CompetencyLedger")
         raw_score = grade_result["total_score"]
@@ -167,7 +174,7 @@ class CompetencyLedger:
         body = {
             "seq": len(self.entries) + 1,
             "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "actor": actor,
+            "actor": actor_clean,
             "case_id": grade_result["case_id"],
             "passed": bool(grade_result["passed"]),
             "total_score": float(raw_score),

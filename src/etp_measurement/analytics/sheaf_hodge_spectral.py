@@ -185,6 +185,8 @@ def sheaf_tikhonov_resolvent(
         raise ValueError(f"node_signals length {x_arr.shape[0]} != V={vertex_count}.")
 
     l_sheaf = (delta_csr.T @ delta_csr).tocsr()
+    if l_sheaf.nnz > 0 and not np.all(np.isfinite(l_sheaf.data)):
+        raise ValueError("Sheaf Laplacian overflowed to non-finite value in sheaf_tikhonov_resolvent.")
     if gamma is None:
         if vertex_count <= 512:
             evals = np.sort(np.linalg.eigvalsh(l_sheaf.toarray()))
@@ -220,23 +222,34 @@ def sheaf_tikhonov_resolvent(
     diag = np.maximum(a_mat.diagonal(), 1e-15)
     m_pre = sp.diags(1.0 / diag)
 
-    z_vec, info = spla.cg(a_mat, x_arr, M=m_pre, rtol=1e-12, atol=1e-14)
-    if info != 0:
-        if vertex_count <= 512:
-            z_vec = np.linalg.solve(a_mat.toarray(), x_arr)
-        else:
-            z_vec, _ = spla.cg(a_mat, x_arr, M=m_pre, rtol=1e-8, maxiter=2000)
+    with np.errstate(over="ignore", invalid="ignore"):
+        z_vec, info = spla.cg(a_mat, x_arr, M=m_pre, rtol=1e-12, atol=1e-14)
+        if info != 0:
+            if vertex_count <= 512:
+                z_vec = np.linalg.solve(a_mat.toarray(), x_arr)
+            else:
+                z_vec, _ = spla.cg(a_mat, x_arr, M=m_pre, rtol=1e-8, maxiter=2000)
+    if not np.all(np.isfinite(z_vec)):
+        raise ValueError("Resolvent solution z overflowed to non-finite value in sheaf_tikhonov_resolvent.")
 
-    lhs_energy = float(x_arr @ (l_sheaf @ x_arr))
-    rhs_energy = float(np.sum((delta_csr @ x_arr) ** 2))
+    coexact_fluct = x_arr - z_vec
+    if not np.all(np.isfinite(coexact_fluct)):
+        raise ValueError("Coexact node fluctuation overflowed to non-finite value in sheaf_tikhonov_resolvent.")
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        lhs_energy = float(x_arr @ (l_sheaf @ x_arr))
+        rhs_energy = float(np.sum((delta_csr @ x_arr) ** 2))
+        proj_energy = float(z_vec @ (l_sheaf @ z_vec))
+    if not (math.isfinite(lhs_energy) and math.isfinite(rhs_energy) and math.isfinite(proj_energy)):
+        raise ValueError("Dirichlet energy overflowed to non-finite value in sheaf_tikhonov_resolvent.")
     energy_identity_err = abs(lhs_energy - rhs_energy) / max(1.0, abs(lhs_energy), abs(rhs_energy))
-
-    proj_energy = float(z_vec @ (l_sheaf @ z_vec))
     dirichlet_drop_pct = 100.0 * (1.0 - proj_energy / lhs_energy) if lhs_energy > 1e-15 else 0.0
+    if not (math.isfinite(energy_identity_err) and math.isfinite(dirichlet_drop_pct)):
+        raise ValueError("Energy identity check overflowed to non-finite value in sheaf_tikhonov_resolvent.")
 
     return {
         "z": z_vec,
-        "coexact_node_fluct": x_arr - z_vec,
+        "coexact_node_fluct": coexact_fluct,
         "gamma_star": gamma_val,
         "energy_identity_err": float(energy_identity_err),
         "init_dirichlet": lhs_energy,
@@ -384,20 +397,31 @@ def normalized_laplacian_and_ncut(weight_matrix: Any) -> dict[str, Any]:
     """Compute symmetric normalized Laplacian L_G = D^{-1/2}(D-W)D^{-1/2}, Fiedler vector, and Cheeger Ncut."""
     w_arr = _validate_numeric_array(weight_matrix, "weight_matrix", ndim=2)
     vertex_count = w_arr.shape[0]
-    if w_arr.shape[1] != vertex_count:
-        raise ValueError("weight_matrix must be square (V, V).")
+    if vertex_count < 1 or w_arr.shape[1] != vertex_count:
+        raise ValueError("weight_matrix must be non-empty square (V, V) with V >= 1.")
     if np.any(w_arr < 0.0):
         raise ValueError("weight_matrix entries must be non-negative.")
-    w_sym = 0.5 * (w_arr + w_arr.T)
+    with np.errstate(over="ignore", invalid="ignore"):
+        w_sym = 0.5 * (w_arr + w_arr.T)
+    if not np.all(np.isfinite(w_sym)):
+        raise ValueError("Symmetrized weight_matrix overflowed to non-finite value in normalized_laplacian_and_ncut.")
     np.fill_diagonal(w_sym, 0.0)
 
-    deg = np.sum(w_sym, axis=1)
+    with np.errstate(over="ignore", invalid="ignore"):
+        deg = np.sum(w_sym, axis=1)
+    if not np.all(np.isfinite(deg)):
+        raise ValueError("Node degrees overflowed to non-finite value in normalized_laplacian_and_ncut.")
     inv_sqrt_d = np.where(deg > 1e-15, 1.0 / np.sqrt(np.maximum(deg, 1e-15)), 0.0)
     l_unnorm = np.diag(deg) - w_sym
-    l_norm = (l_unnorm * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
-    l_norm = 0.5 * (l_norm + l_norm.T)
+    with np.errstate(over="ignore", invalid="ignore"):
+        l_norm = (l_unnorm * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
+        l_norm = 0.5 * (l_norm + l_norm.T)
+    if not np.all(np.isfinite(l_norm)):
+        raise ValueError("Normalized Laplacian overflowed to non-finite value in normalized_laplacian_and_ncut.")
 
     evals, evecs = np.linalg.eigh(l_norm)
+    if not (np.all(np.isfinite(evals)) and np.all(np.isfinite(evecs))):
+        raise ValueError("Laplacian eigendecomposition produced non-finite values in normalized_laplacian_and_ncut.")
     if vertex_count < 2 or float(np.sum(deg)) <= 1e-15:
         return {
             "L_norm": l_norm,
@@ -409,6 +433,8 @@ def normalized_laplacian_and_ncut(weight_matrix: Any) -> dict[str, Any]:
     fiedler_val = float(max(0.0, evals[1]))
     v2 = evecs[:, 1]
     phi_2 = inv_sqrt_d * v2
+    if not np.all(np.isfinite(phi_2)):
+        raise ValueError("Fiedler vector overflowed to non-finite value in normalized_laplacian_and_ncut.")
     max_idx = int(np.argmax(np.abs(phi_2)))
     if phi_2[max_idx] < 0.0:
         phi_2 = -phi_2
@@ -416,6 +442,8 @@ def normalized_laplacian_and_ncut(weight_matrix: Any) -> dict[str, Any]:
     order = np.argsort(phi_2)
     best_ncut = math.inf
     total_vol = float(np.sum(deg))
+    if not math.isfinite(total_vol):
+        raise ValueError("Total graph volume overflowed to non-finite value in normalized_laplacian_and_ncut.")
     for split in range(1, vertex_count):
         left_nodes = order[:split]
         right_nodes = order[split:]
@@ -424,12 +452,16 @@ def normalized_laplacian_and_ncut(weight_matrix: Any) -> dict[str, Any]:
         if vol_s <= 1e-15 or vol_sc <= 1e-15:
             continue
         cut_val = float(np.sum(w_sym[np.ix_(left_nodes, right_nodes)]))
+        if not (math.isfinite(cut_val) and math.isfinite(vol_s) and math.isfinite(vol_sc)):
+            raise ValueError("Cut or volume statistics overflowed in normalized_laplacian_and_ncut.")
         ncut = cut_val * (1.0 / vol_s + 1.0 / vol_sc)
-        if ncut < best_ncut:
+        if math.isfinite(ncut) and ncut < best_ncut:
             best_ncut = ncut
 
     if not math.isfinite(best_ncut):
         best_ncut = 0.0
+    if not math.isfinite(fiedler_val):
+        raise ValueError("Fiedler eigenvalue became non-finite in normalized_laplacian_and_ncut.")
 
     return {
         "L_norm": l_norm,
@@ -452,8 +484,8 @@ def diffusion_maps_embedding(
 
     w_arr = _validate_numeric_array(weight_matrix, "weight_matrix", ndim=2)
     vertex_count = w_arr.shape[0]
-    if w_arr.shape[1] != vertex_count:
-        raise ValueError("weight_matrix must be square (V, V).")
+    if vertex_count < 1 or w_arr.shape[1] != vertex_count:
+        raise ValueError("weight_matrix must be non-empty square (V, V) with V >= 1.")
     if np.any(w_arr < 0.0):
         raise ValueError("weight_matrix entries must be non-negative.")
 
@@ -501,6 +533,8 @@ def sheaf_gnn_message_passing(
         raise ValueError("num_layers must be a positive integer.")
     if isinstance(gamma_gnn, bool) or not math.isfinite(float(gamma_gnn)) or not (0.0 < float(gamma_gnn) <= 0.5):
         raise ValueError("gamma_gnn must lie in (0, 0.5].")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be a non-bool integer.")
 
     b0_arr = _validate_numeric_array(b0, "incidence_b0", ndim=2)
     edge_count, vertex_count = b0_arr.shape

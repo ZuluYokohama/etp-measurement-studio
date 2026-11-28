@@ -57,6 +57,13 @@ def _req_int_no_bool(val: Any, name: str) -> int:
     return val
 
 
+def _req_nonempty_str(val: Any, name: str) -> str:
+    """Validate that a payload field is a non-empty string (rejecting None and non-strings)."""
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return val.strip()
+
+
 class StudioAppState:
     """Thread-safe container holding balance store, competency ledger, and artifact outputs."""
 
@@ -162,6 +169,12 @@ def _calculate_standard(payload: dict[str, Any]) -> dict[str, Any]:
         iv = _req_finite(payload.get("indicated_bbl", 1000.0), "indicated_bbl")
         mf = _req_finite(payload.get("meter_factor", 1.0), "meter_factor")
         bsw = _req_finite(payload.get("bsw_pct", 0.0), "bsw_pct")
+        if iv < 0.0:
+            raise ValueError("indicated_bbl must be non-negative")
+        if mf <= 0.0:
+            raise ValueError("meter_factor must be strictly positive")
+        if not 0.0 <= bsw <= 100.0:
+            raise ValueError("bsw_pct must be within [0, 100]")
         gsv = iv * mf * ev["CTPL"]
         nsv = gsv * (1.0 - bsw / 100.0)
         return {**ev, "gsv_bbl": round(gsv, 4), "nsv_bbl": round(nsv, 4)}
@@ -229,7 +242,11 @@ def _calculate_standard(payload: dict[str, Any]) -> dict[str, Any]:
             tf_f=tf_f,
             c_prime=_req_finite(payload.get("c_prime", 120.0), "c_prime"),
         )
-        mole_fracs = payload.get("mole_fractions") or {"C1": 0.92, "C2": 0.05, "C3": 0.01, "N2": 0.01, "CO2": 0.01}
+        mole_fracs = (
+            payload["mole_fractions"]
+            if "mole_fractions" in payload
+            else {"C1": 0.92, "C2": 0.05, "C3": 0.01, "N2": 0.01, "CO2": 0.01}
+        )
         qual = evaluate_gpa2172_gas_quality(
             mole_fractions=mole_fracs,
             volume_mcf=orif["period_volume_mcf"],
@@ -291,10 +308,59 @@ def _handle_analytics_kernel(body: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"unsupported analytics mode {mode!r}")
 
 
+def _run_default_bayesian_uq(
+    *,
+    seed: int,
+    n_samples: int,
+    imbalance_ratio: float,
+    reject_cost_ratio: float = 0.35,
+) -> dict[str, Any]:
+    """Run Bayesian UQ & margin diagnostics on a scaled synthetic maintenance split."""
+    import numpy as np
+
+    from etp_measurement.ml import (
+        generate_etp_maintenance_dataset,
+        run_bayesian_uq_and_diagnostics,
+    )
+
+    uq_n = min(n_samples, max(120, math.ceil(6.0 / imbalance_ratio)))
+    if int(round(uq_n * imbalance_ratio)) < 6:
+        uq_n = n_samples
+
+    def _prep_uq_split(sample_count: int) -> tuple[np.ndarray, list[int], int]:
+        ds = generate_etp_maintenance_dataset(
+            seed=seed,
+            n_samples=sample_count,
+            imbalance_ratio=imbalance_ratio,
+        )
+        x_mat = np.array(ds["X"], dtype=float, copy=True)
+        col_medians = np.nanmedian(x_mat, axis=0)
+        nan_rows, nan_cols = np.where(np.isnan(x_mat))
+        x_mat[nan_rows, nan_cols] = col_medians[nan_cols]
+        y_list = [int(v) for v in ds["y_maint"].tolist()]
+        split_idx = max(24, int(0.8 * len(y_list)))
+        return x_mat, y_list, split_idx
+
+    X_mat, y_vec, split_pt = _prep_uq_split(uq_n)
+    if len(set(y_vec[:split_pt])) < 2 and uq_n < n_samples:
+        X_mat, y_vec, split_pt = _prep_uq_split(n_samples)
+    if len(set(y_vec[:split_pt])) < 2:
+        missing_cls = 1 if 0 in y_vec[:split_pt] else 0
+        if missing_cls in y_vec:
+            split_pt = min(len(y_vec) - 1, max(split_pt, y_vec.index(missing_cls) + 1))
+
+    return run_bayesian_uq_and_diagnostics(
+        X_mat[:split_pt].tolist(),
+        y_vec[:split_pt],
+        query_points=X_mat[split_pt:].tolist(),
+        reject_cost_ratio=reject_cost_ratio,
+        seed=seed,
+    )
+
+
 def _handle_ml_train_eval(body: dict[str, Any]) -> dict[str, Any]:
     """Validate and execute R3 predictive maintenance / L&G evaluation and optional Bayesian UQ."""
     from etp_measurement.ml import (
-        generate_etp_maintenance_dataset,
         run_bayesian_uq_and_diagnostics,
         train_and_evaluate_maintenance,
     )
@@ -306,14 +372,25 @@ def _handle_ml_train_eval(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(include_uq, bool):
         raise ValueError("include_uq must be a boolean")
 
+    has_x = "X" in body
+    has_y = "y" in body
+    reject_ratio = 0.35
+    if include_uq:
+        reject_ratio = _req_finite(body.get("reject_cost_ratio", 0.35), "reject_cost_ratio")
+        if has_x != has_y:
+            raise ValueError("Both 'X' and 'y' must be provided together when supplying custom UQ data")
+        if has_x and (body["X"] is None or body["y"] is None):
+            raise ValueError("'X' and 'y' must not be null when provided")
+        if not has_x and body.get("query_points") is not None:
+            raise ValueError("'query_points' requires both 'X' and 'y'")
+
     res = train_and_evaluate_maintenance(
         seed=seed,
         n_samples=n_samples,
         imbalance_ratio=imbalance_ratio,
     )
     if include_uq:
-        reject_ratio = _req_finite(body.get("reject_cost_ratio", 0.35), "reject_cost_ratio")
-        if "X" in body and "y" in body:
+        if has_x:
             res["bayesian_uq"] = run_bayesian_uq_and_diagnostics(
                 body["X"],
                 body["y"],
@@ -322,25 +399,11 @@ def _handle_ml_train_eval(body: dict[str, Any]) -> dict[str, Any]:
                 seed=seed,
             )
         else:
-            import numpy as np
-
-            ds = generate_etp_maintenance_dataset(
+            res["bayesian_uq"] = _run_default_bayesian_uq(
                 seed=seed,
-                n_samples=min(max(n_samples, 40), 120),
+                n_samples=n_samples,
                 imbalance_ratio=imbalance_ratio,
-            )
-            X_mat = np.array(ds["X"], dtype=float, copy=True)
-            col_medians = np.nanmedian(X_mat, axis=0)
-            nan_rows, nan_cols = np.where(np.isnan(X_mat))
-            X_mat[nan_rows, nan_cols] = col_medians[nan_cols]
-            y_vec = [int(v) for v in ds["y_maint"].tolist()]
-            split_pt = max(24, int(0.8 * len(y_vec)))
-            res["bayesian_uq"] = run_bayesian_uq_and_diagnostics(
-                X_mat[:split_pt].tolist(),
-                y_vec[:split_pt],
-                query_points=X_mat[split_pt:].tolist(),
                 reject_cost_ratio=reject_ratio,
-                seed=seed,
             )
     return res
 
@@ -361,16 +424,16 @@ def _handle_rlm_investigate(body: dict[str, Any]) -> dict[str, Any]:
     max_concurrency = _req_int_no_bool(body.get("max_concurrency", 4), "max_concurrency")
     timeout_s = _req_finite(body.get("timeout_s", 10.0), "timeout_s")
 
-    if max_iterations < 1:
-        raise ValueError("max_iterations must be >= 1")
+    if max_iterations < 1 or max_iterations > 128:
+        raise ValueError("max_iterations must be in [1, 128]")
     if max_stdout_chars < 50:
         raise ValueError("max_stdout_chars must be >= 50")
     if max_subcalls < 0:
         raise ValueError("max_subcalls must be >= 0")
-    if max_concurrency < 1:
-        raise ValueError("max_concurrency must be >= 1")
-    if timeout_s <= 0.0:
-        raise ValueError("timeout_s must be > 0.0")
+    if max_concurrency < 1 or max_concurrency > 64:
+        raise ValueError("max_concurrency must be in [1, 64]")
+    if timeout_s <= 0.0 or timeout_s > 3600.0:
+        raise ValueError("timeout_s must be in (0.0, 3600.0]")
 
     cfg = RLMConfig(
         max_iterations=max_iterations,
@@ -464,9 +527,14 @@ def make_handler(state: StudioAppState):
                     if cid not in known_ids:
                         self._send_json({"error": f"unknown scenario {cid!r}"}, status=404)
                         return
+                    actor = (
+                        _req_nonempty_str(body["operator_id"], "operator_id")
+                        if "operator_id" in body
+                        else "candidate"
+                    )
                     res = grade_submission(cid, body)
                     with state.lock:
-                        state.ledger.record(res, actor=str(body.get("operator_id", "candidate")))
+                        state.ledger.record(res, actor=actor)
                         scorecard = state.ledger.summary()
                     self._send_json({"grade": res, "scorecard": scorecard})
                     return
@@ -474,14 +542,24 @@ def make_handler(state: StudioAppState):
                     self._send_json(_calculate_standard(body))
                     return
                 if path == "/api/balance/config":
+                    system_id = _req_nonempty_str(body["system_id"], "system_id")
+                    asset_id = _req_nonempty_str(body["asset_id"], "asset_id")
+                    new_role = _req_nonempty_str(body["new_role"], "new_role")
+                    actor = _req_nonempty_str(body["actor"], "actor")
+                    reason_code = _req_nonempty_str(body["reason_code"], "reason_code")
+                    description = (
+                        _req_nonempty_str(body["description"], "description")
+                        if "description" in body
+                        else "Web config edit"
+                    )
                     with state.lock:
                         rev = state.balance_store.update_asset_role(
-                            system_id=str(body["system_id"]),
-                            asset_id=str(body["asset_id"]),
-                            new_role=str(body["new_role"]),
-                            actor=str(body["actor"]),
-                            reason_code=str(body["reason_code"]),
-                            description=str(body.get("description", "Web config edit")),
+                            system_id=system_id,
+                            asset_id=asset_id,
+                            new_role=new_role,
+                            actor=actor,
+                            reason_code=reason_code,
+                            description=description,
                         )
                         store_dict = state.balance_store.to_dict()
                     self._send_json({"revision": vars(rev), "store": store_dict})
@@ -514,7 +592,7 @@ def make_handler(state: StudioAppState):
                         self.wfile.write(xlsx_bytes)
                     return
                 self._send_json({"error": "not found"}, status=404)
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError, json.JSONDecodeError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
 
     return Handler
