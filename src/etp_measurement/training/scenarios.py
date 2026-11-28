@@ -6,7 +6,6 @@ from typing import Any
 
 from etp_measurement.flowcal.balance_config import default_etp_balance_store
 from etp_measurement.flowcal.reconcile import parse_scada_csv, reconcile_tickets_vs_scada
-from etp_measurement.flowcal.sox_close import SoxCloseManager
 from etp_measurement.standards.ngl_11_2 import evaluate_ngl_volume
 from etp_measurement.standards.oracle_bridge import (
     api11_1,
@@ -34,6 +33,7 @@ SCENARIO_CATALOG: tuple[dict[str, str], ...] = (
 
 
 def list_scenarios() -> list[dict[str, str]]:
+    """Return metadata records for all 12 ETP Sr. Analyst incident scenarios."""
     return [dict(item) for item in SCENARIO_CATALOG]
 
 
@@ -248,7 +248,7 @@ def _compute_all_cases() -> dict[str, dict[str, Any]]:
 
     # ETP-07: Line-pack thermal swing & harmonic cohomology
     b0_lp = [[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 0.0, 1.0]]
-    w_harm = [24.0, 24.0, 24.0]  # unfilled 1-cycle (b1 empty) -> 100% harmonic H^1
+    w_harm = [24.0, 24.0, -24.0]  # unfilled 1-cycle (b1 empty) -> 100% harmonic H^1
     hodge07 = liquid_scene_ops.weighted_sheaf_hodge(b0_lp, [], w_harm)
     ev_open = api11_1.evaluate_api11_1(t_obs=94.0, t_obs_unit="F", p_obs=400.0, p_obs_unit="psig", density_value=38.5, density_mode="api_60", commodity_group="crude_oil", manifest=man60)
     ev_close = api11_1.evaluate_api11_1(t_obs=71.5, t_obs_unit="F", p_obs=320.0, p_obs_unit="psig", density_value=38.5, density_mode="api_60", commodity_group="crude_oil", manifest=man60)
@@ -351,14 +351,15 @@ def _compute_all_cases() -> dict[str, dict[str, Any]]:
 
     # ETP-11: Post-Close Retroactive Meter Factor PPA + Exact Hypergraph Kernel parity
     kern_bridge = get_liquid_engine_bridge()
-    _, quer = kern_bridge.project_liquid_period_into_hypergraph_kernel(
-        build_cimarron_for_ppa := _build_ppa_adapter()
-    )
-    prior_gl = -2.10
-    revised_gl = round(prior_gl + 4.85, 4)
+    _, quer = kern_bridge.project_liquid_period_into_hypergraph_kernel(_build_ppa_adapter())
     cases["ETP-11"] = {
         "meta": SCENARIO_CATALOG[10],
-        "prompt": "Day close already sealed (Merkle root locked, L&G=-2.10 bbl). Late prover ticket proves MTR-PD-102 receipt was understated by 4.85 bbl NSV (prior receipt higher -> L&G shifts by -4.85 or +4.85? Check sign: receipt +4.85 -> gain_loss = (del+close)-(rec+open) shifts by -4.85!). Emit non-destructive PPA without mutating prior close.",
+        "prompt": (
+            "Day close already sealed (Merkle root locked, prior L&G=-2.10 bbl). "
+            "Late prover ticket proves MTR-PD-102 receipt was understated by 4.85 bbl NSV. "
+            "Compute the resulting L&G delta and emit a non-destructive Prior Period Adjustment (PPA) "
+            "without mutating the prior close."
+        ),
         "telemetry": {"prior_gain_loss_bbl": -2.10, "receipt_adjustment_bbl": 4.85, "rational_sample_query": quer.get("gl:TRUNK_TOTAL")},
         "expected": {
             "root_cause_keywords": ("ppa", "prior period", "merkle", "retroactive", "non-destructive"),
@@ -390,7 +391,6 @@ def _compute_all_cases() -> dict[str, dict[str, Any]]:
         },
         "gold_rationale": "4 independent blockers: stuck transmitter quarantine, expired lab quality, SOX-M02 variance explanation (>0.25%), SOX-M03 distinct close approver.",
     }
-    del revised_gl
     return cases
 
 

@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from etp_measurement.standards.oracle_bridge import api11_1
+
+
+def _require_finite(val: float | int | None, name: str) -> float:
+    """Validate that `val` is a finite int/float (never None or bool) and return float."""
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite numeric value")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite (got {val!r})")
+    return fval
 
 
 @dataclass(frozen=True)
@@ -25,7 +36,7 @@ class TankShellSpec:
 
 @dataclass(frozen=True)
 class TankGaugeReading:
-    """Single tank gauge observation with mandatory explicit liquid/ambient temperatures."""
+    """Single tank gauge observation with explicit liquid temperature (and ambient temperature for uninsulated tanks)."""
 
     innage_ft: float
     free_water_ft: float
@@ -53,6 +64,7 @@ class TankMovementResult:
     critical_zone_warning: bool
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable, rounded dictionary representation of the tank static evaluation."""
         return {
             "critical_zone_warning": self.critical_zone_warning,
             "ctl": round(self.ctl, 6),
@@ -69,52 +81,101 @@ class TankMovementResult:
 
 
 def _interp(points: tuple[tuple[float, float], ...], ft: float) -> float:
+    """Linearly interpolate a monotonic strapping table `(height_ft, volume_bbl)`."""
+    gauge_ft = _require_finite(ft, "gauge_ft")
     if len(points) < 2:
         raise ValueError("strapping table requires at least 2 points")
-    if ft < points[0][0] or ft > points[-1][0]:
-        raise ValueError(f"gauge {ft:.4f} ft outside strapping table [{points[0][0]}, {points[-1][0]}]")
-    for idx in range(len(points) - 1):
-        h0, v0 = points[idx]
-        h1, v1 = points[idx + 1]
-        if h0 <= ft <= h1:
-            frac = 0.0 if h1 == h0 else (ft - h0) / (h1 - h0)
+    validated: list[tuple[float, float]] = []
+    for idx, pt in enumerate(points):
+        h = _require_finite(pt[0], f"strapping_points[{idx}].height_ft")
+        v = _require_finite(pt[1], f"strapping_points[{idx}].volume_bbl")
+        if validated:
+            prev_h, prev_v = validated[-1]
+            if h <= prev_h:
+                raise ValueError("strapping table heights must be strictly increasing")
+            if v < prev_v:
+                raise ValueError("strapping table volumes must be non-decreasing")
+        validated.append((h, v))
+    if gauge_ft < validated[0][0] or gauge_ft > validated[-1][0]:
+        raise ValueError(f"gauge {gauge_ft:.4f} ft outside strapping table [{validated[0][0]}, {validated[-1][0]}]")
+    for idx in range(len(validated) - 1):
+        h0, v0 = validated[idx]
+        h1, v1 = validated[idx + 1]
+        if h0 <= gauge_ft <= h1:
+            frac = (gauge_ft - h0) / (h1 - h0)
             return v0 + frac * (v1 - v0)
-    return points[-1][1]
+    return validated[-1][1]
 
 
 def evaluate_tank_static(spec: TankShellSpec, reading: TankGaugeReading) -> TankMovementResult:
     """Compute TOV, free water, GOV, API Ch. 12.1 CTSh, FRA, GSV, and NSV at a single gauge."""
     if reading.liquid_temp_f is None:
         raise ValueError("liquid_temp_f is required; silent defaulting to 60 F is forbidden")
-    if not 0.0 <= reading.bsw_pct <= 100.0:
+    liquid_temp_f = _require_finite(reading.liquid_temp_f, "liquid_temp_f")
+    innage_ft = _require_finite(reading.innage_ft, "innage_ft")
+    free_water_ft = _require_finite(reading.free_water_ft, "free_water_ft")
+    api60 = _require_finite(reading.api60, "api60")
+    bsw_pct = _require_finite(reading.bsw_pct, "bsw_pct")
+
+    if innage_ft < 0.0:
+        raise ValueError("innage_ft must be non-negative")
+    if free_water_ft < 0.0:
+        raise ValueError("free_water_ft must be non-negative")
+    if free_water_ft > innage_ft:
+        raise ValueError("free_water_ft cannot exceed innage_ft")
+    if api60 <= -131.5:
+        raise ValueError("api60 must be > -131.5")
+    if not 0.0 <= bsw_pct <= 100.0:
         raise ValueError("bsw_pct must be within [0, 100]")
 
-    tov = _interp(spec.strapping_points, reading.innage_ft)
-    fw_bbl = _interp(spec.strapping_points, reading.free_water_ft) if reading.free_water_ft > 0.0 else 0.0
+    alpha_shell_per_f = _require_finite(spec.alpha_shell_per_f, "alpha_shell_per_f")
+    shell_base_temp_f = _require_finite(spec.shell_base_temp_f, "shell_base_temp_f")
+    floating_roof_weight_lb = _require_finite(spec.floating_roof_weight_lb, "floating_roof_weight_lb")
+    roof_ref_api60 = _require_finite(spec.roof_ref_api60, "roof_ref_api60")
+    if alpha_shell_per_f < 0.0:
+        raise ValueError("alpha_shell_per_f must be non-negative")
+    if floating_roof_weight_lb < 0.0:
+        raise ValueError("floating_roof_weight_lb must be non-negative")
+    if roof_ref_api60 <= -131.5:
+        raise ValueError("roof_ref_api60 must be > -131.5")
+
+    crit_low: float | None = None
+    crit_high: float | None = None
+    if spec.roof_critical_low_ft is not None:
+        crit_low = _require_finite(spec.roof_critical_low_ft, "roof_critical_low_ft")
+        if crit_low < 0.0:
+            raise ValueError("roof_critical_low_ft must be non-negative")
+    if spec.roof_critical_high_ft is not None:
+        crit_high = _require_finite(spec.roof_critical_high_ft, "roof_critical_high_ft")
+        if crit_high < 0.0:
+            raise ValueError("roof_critical_high_ft must be non-negative")
+    if crit_low is not None and crit_high is not None and crit_low > crit_high:
+        raise ValueError("roof_critical_low_ft cannot exceed roof_critical_high_ft")
+
+    tov = _require_finite(_interp(spec.strapping_points, innage_ft), "tov_bbl")
+    fw_bbl = _require_finite(_interp(spec.strapping_points, free_water_ft), "free_water_bbl") if free_water_ft > 0.0 else 0.0
     if fw_bbl > tov:
         raise ValueError("free water volume cannot exceed total observed volume")
-    gov = tov - fw_bbl
+    gov = _require_finite(tov - fw_bbl, "gov_bbl")
 
     # API MPMS Ch. 12.1 shell temperature weighting: insulated = liquid temp, uninsulated = (7*Tl + Ta)/8
-    if spec.insulated or reading.ambient_temp_f is None:
-        t_shell = float(reading.liquid_temp_f)
+    if spec.insulated:
+        if reading.ambient_temp_f is not None:
+            _require_finite(reading.ambient_temp_f, "ambient_temp_f")
+        t_shell = liquid_temp_f
     else:
-        t_shell = (7.0 * float(reading.liquid_temp_f) + float(reading.ambient_temp_f)) / 8.0
+        if reading.ambient_temp_f is None:
+            raise ValueError("ambient_temp_f is required for uninsulated tanks; silent fallback is forbidden")
+        ambient_temp_f = _require_finite(reading.ambient_temp_f, "ambient_temp_f")
+        t_shell = _require_finite((7.0 * liquid_temp_f + ambient_temp_f) / 8.0, "shell_temp_f")
 
-    dt = t_shell - spec.shell_base_temp_f
-    a = spec.alpha_shell_per_f
-    ctsh = 1.0 + 2.0 * a * dt + (a * a) * (dt * dt)
-
-    # Floating roof displacement adjustment: bbl change between observed API density and strapped ref API
-    fra_bbl = 0.0
-    if spec.floating_roof_weight_lb > 0.0:
-        rho_obs_lb_gal = (141.5 / (reading.api60 + 131.5)) * 8.3372  # 999.016 kg/m^3 -> ~8.3372 lb/gal
-        rho_ref_lb_gal = (141.5 / (spec.roof_ref_api60 + 131.5)) * 8.3372
-        fra_bbl = (spec.floating_roof_weight_lb / 42.0) * (1.0 / rho_ref_lb_gal - 1.0 / rho_obs_lb_gal)
+    dt = _require_finite(t_shell - shell_base_temp_f, "shell_temp_delta_f")
+    a = alpha_shell_per_f
+    ctsh = _require_finite(1.0 + 2.0 * a * dt + (a * a) * (dt * dt), "ctsh")
 
     critical_zone = False
-    if spec.roof_critical_low_ft is not None and spec.roof_critical_high_ft is not None:
-        critical_zone = spec.roof_critical_low_ft <= reading.innage_ft <= spec.roof_critical_high_ft
+    if crit_low is not None and crit_high is not None:
+        critical_zone = crit_low <= innage_ft <= crit_high
 
     manifest = api11_1.AdapterManifest.create(
         manifest_id="tank-ch12-1-60f",
@@ -126,18 +187,33 @@ def evaluate_tank_static(spec: TankShellSpec, reading: TankGaugeReading) -> Tank
         rounding_mode="unrounded_addendum2",
     )
     res_11 = api11_1.evaluate_api11_1(
-        t_obs=reading.liquid_temp_f,
+        t_obs=liquid_temp_f,
         t_obs_unit="F",
         p_obs=0.0,
         p_obs_unit="psig",
-        density_value=reading.api60,
+        density_value=api60,
         density_mode="api_60",
         commodity_group=reading.commodity_group,
         manifest=manifest,
     )
-    ctl = float(res_11["CTL"])
-    gsv = (gov * ctsh - fra_bbl) * ctl
-    nsv = gsv * (1.0 - reading.bsw_pct / 100.0)
+    ctl = _require_finite(float(res_11["CTL"]), "ctl")
+    rho_60_kg_m3 = _require_finite(float(res_11["rho_60_kg_m3"]), "rho_60_kg_m3")
+
+    # Floating roof displacement adjustment (API 12.1.1): uses observed liquid density rho60 * CTL vs roof reference density.
+    # Empty or water-only tanks (gov <= 0.0) have no hydrocarbon liquid floating the roof.
+    fra_bbl = 0.0
+    if gov > 0.0 and floating_roof_weight_lb > 0.0 and (crit_low is None or innage_ft >= crit_low):
+        rho_obs_lb_gal = _require_finite(((rho_60_kg_m3 * ctl) / 999.016) * 8.3372, "rho_obs_lb_gal")
+        rho_ref_lb_gal = _require_finite((141.5 / (roof_ref_api60 + 131.5)) * 8.3372, "rho_ref_lb_gal")
+        if rho_obs_lb_gal <= 0.0 or rho_ref_lb_gal <= 0.0:
+            raise ValueError("Floating-roof densities must be strictly positive and finite")
+        fra_bbl = _require_finite(
+            (floating_roof_weight_lb / 42.0) * (1.0 / rho_ref_lb_gal - 1.0 / rho_obs_lb_gal),
+            "fra_bbl",
+        )
+
+    gsv = _require_finite(max(0.0, (gov * ctsh + fra_bbl) * ctl), "gsv_bbl")
+    nsv = _require_finite(max(0.0, gsv * (1.0 - bsw_pct / 100.0)), "nsv_bbl")
     return TankMovementResult(
         tank_id=spec.tank_id,
         tov_bbl=tov,
@@ -161,7 +237,7 @@ def evaluate_tank_movement(
     """Evaluate opening and closing tank snapshots and return net parcel delta (closing - opening)."""
     open_res = evaluate_tank_static(spec, opening)
     close_res = evaluate_tank_static(spec, closing)
-    delta_nsv = close_res.nsv_bbl - open_res.nsv_bbl
+    delta_nsv = _require_finite(close_res.nsv_bbl - open_res.nsv_bbl, "net_inventory_change_nsv_bbl")
     return {
         "tank_id": spec.tank_id,
         "opening": open_res.to_dict(),

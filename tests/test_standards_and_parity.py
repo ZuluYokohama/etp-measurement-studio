@@ -114,3 +114,107 @@ def test_aga_gas_and_gpa2172_balance():
         deliveries=[{"mcf": 503.2, "hv_btu_scf": qual["hv_effective_btu_scf"]}],
     )
     assert bal["gain_loss_mcf"] == pytest.approx(-0.8, abs=1e-4)
+
+
+def test_tank_gauging_ch12_1_fra_sign_observed_density_landed_roof_and_guards():
+    from etp_measurement.standards.tank_gauging import evaluate_tank_static
+
+    spec_heavy = TankShellSpec(
+        tank_id="TNK-FRA",
+        strapping_points=((0.0, 0.0), (10.0, 5000.0), (20.0, 10000.0)),
+        floating_roof_weight_lb=40000.0,
+        roof_ref_api60=40.0,
+        roof_critical_low_ft=4.0,
+        roof_critical_high_ft=5.5,
+    )
+    spec_fixed = TankShellSpec(
+        tank_id="TNK-FRA",
+        strapping_points=((0.0, 0.0), (10.0, 5000.0), (20.0, 10000.0)),
+        floating_roof_weight_lb=0.0,
+    )
+    # Denser oil (API 36.5 < ref 40.0): roof displaces less -> positive FRA -> higher GSV
+    r_heavy = TankGaugeReading(12.0, 0.2, 78.0, 68.0, 36.5, 0.25)
+    res_heavy = evaluate_tank_static(spec_heavy, r_heavy)
+    res_fixed = evaluate_tank_static(spec_fixed, r_heavy)
+    assert res_heavy.fra_bbl > 0.0
+    assert res_heavy.gsv_bbl > res_fixed.gsv_bbl
+
+    # Lighter oil (API 44.0 > ref 40.0): roof displaces more -> negative FRA -> lower GSV
+    r_light = TankGaugeReading(12.0, 0.2, 78.0, 68.0, 44.0, 0.25)
+    res_light = evaluate_tank_static(spec_heavy, r_light)
+    res_light_fixed = evaluate_tank_static(spec_fixed, r_light)
+    assert res_light.fra_bbl < 0.0
+    assert res_light.gsv_bbl < res_light_fixed.gsv_bbl
+
+    # Observed density varies with liquid_temp_f (rho60 * CTL)
+    r_cool = TankGaugeReading(12.0, 0.2, 60.0, 60.0, 36.5, 0.25)
+    assert evaluate_tank_static(spec_heavy, r_cool).fra_bbl > res_heavy.fra_bbl
+
+    # Landed roof (below critical low) -> FRA == 0.0
+    r_landed = TankGaugeReading(3.5, 0.0, 78.0, 68.0, 36.5, 0.0)
+    assert evaluate_tank_static(spec_heavy, r_landed).fra_bbl == 0.0
+
+    # Guards: uninsulated missing ambient temp, NaN, bool, non-monotonic table, fw > innage
+    with pytest.raises(ValueError, match="ambient_temp_f"):
+        evaluate_tank_static(spec_heavy, TankGaugeReading(10.0, 0.0, 78.0, None, 36.5, 0.0))
+    with pytest.raises(ValueError):
+        evaluate_tank_static(spec_heavy, TankGaugeReading(float("nan"), 0.0, 78.0, 68.0, 36.5, 0.0))
+    with pytest.raises(ValueError):
+        evaluate_tank_static(spec_heavy, TankGaugeReading(10.0, 11.0, 78.0, 68.0, 36.5, 0.0))
+    bad_spec = TankShellSpec("TNK-BAD", ((0.0, 0.0), (10.0, 5000.0), (8.0, 6000.0)), insulated=True)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        evaluate_tank_static(bad_spec, TankGaugeReading(5.0, 0.0, 78.0, None, 36.5, 0.0))
+
+
+def test_ngl_11_2_ch1122m_d_term_units_and_bounds():
+    ngl_warm = evaluate_ngl_volume(indicated_volume_bbl=10000.0, rd_60_60=0.5072, t_obs_f=78.4, p_obs_psig=420.0, pe_psig=165.0)
+    ngl_cool = evaluate_ngl_volume(indicated_volume_bbl=10000.0, rd_60_60=0.5072, t_obs_f=50.0, p_obs_psig=420.0, pe_psig=165.0)
+    assert ngl_warm["f_per_psi"] == pytest.approx(6.220551e-5, rel=1e-4)
+    assert ngl_warm["f_per_psi"] > ngl_cool["f_per_psi"]
+
+    with pytest.raises(ValueError, match="compressibility domain"):
+        evaluate_ngl_volume(indicated_volume_bbl=1000.0, rd_60_60=0.350, t_obs_f=199.4, p_obs_psig=20000.0, pe_psig=0.0)
+    with pytest.raises(ValueError):
+        evaluate_ngl_volume(indicated_volume_bbl=-1.0, rd_60_60=0.5072, t_obs_f=78.4, p_obs_psig=420.0, pe_psig=165.0)
+    with pytest.raises(ValueError):
+        evaluate_ngl_volume(indicated_volume_bbl=100.0, rd_60_60=0.5072, t_obs_f=float("nan"), p_obs_psig=420.0, pe_psig=165.0)
+    with pytest.raises(ValueError):
+        convert_ngl_mass_to_volume(total_mass_lb=1000.0, weight_fractions={"C3": 1.2, "iC4": -0.2})
+
+
+def test_gas_aga_dynamic_water_vapor_zb_and_bounds():
+    sat_1465 = evaluate_gpa2172_gas_quality(
+        mole_fractions={"C1": 0.90, "C2": 0.06, "C3": 0.02, "N2": 0.01, "CO2": 0.01},
+        volume_mcf=500.0,
+        water_basis="saturated",
+        pb_psia=14.65,
+        zb=0.997,
+    )
+    expected_wv = round((14.65 - 0.25636) / 14.65, 6)
+    assert sat_1465["water_vapor_factor"] == expected_wv
+    assert sat_1465["hv_real_btu_scf"] > sat_1465["hv_dry_btu_scf"] * expected_wv
+
+    with pytest.raises(ValueError, match="-459.67"):
+        evaluate_aga7_turbine_usm(vf_acf=100.0, pf_psig=100.0, tf_f=-459.67, zf=0.92)
+    with pytest.raises(ValueError):
+        evaluate_aga3_orifice(hw_in_h2o=10.0, pf_psia=100.0, tf_f=float("inf"), c_prime=100.0)
+    with pytest.raises(ValueError):
+        evaluate_gpa2172_gas_quality(mole_fractions={"C1": 1.0}, volume_mcf=10.0, water_basis="saturated", pb_psia=0.2)
+    with pytest.raises(ValueError):
+        balance_gas_system(receipts=[{"mcf": -5.0, "hv_btu_scf": 1000.0}], deliveries=[])
+
+
+def test_proving_ch12_2_geometry_run_order_and_prior_mf_guards():
+    bad_prover = ProverSpec("PV-BAD", base_volume_bbl=12.5, diameter_in=0.0, wall_thickness_in=0.5)
+    runs = [ProverRun(i, 12.41, 82.0, 48.0, 82.2, 48.0) for i in range(1, 6)]
+    with pytest.raises(ValueError):
+        evaluate_proving_runs(prover=bad_prover, meter_id="M1", runs=runs, density_value=38.0)
+
+    prover = ProverSpec("PV-1", base_volume_bbl=12.5, diameter_in=16.0, wall_thickness_in=0.5)
+    dup_runs = [ProverRun(1, 12.41, 82.0, 48.0, 82.2, 48.0), ProverRun(1, 12.41, 82.0, 48.0, 82.2, 48.0)]
+    with pytest.raises(ValueError, match="strictly increasing"):
+        evaluate_proving_runs(prover=prover, meter_id="M1", runs=dup_runs, density_value=38.0)
+    with pytest.raises(ValueError, match="prior_meter_factor"):
+        evaluate_proving_runs(prover=prover, meter_id="M1", runs=runs, density_value=38.0, prior_meter_factor=-1.0)
+    with pytest.raises(ValueError, match="min_runs"):
+        evaluate_proving_runs(prover=prover, meter_id="M1", runs=runs, density_value=38.0, min_runs=0)

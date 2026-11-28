@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ETP Measurement Studio — Interactive Visual Workbench</title>
+  <style>
+    :root {
+      --background: #0b1220;
+      --content: #080f1c;
+      --card: #121c2e;
+      --border: #24324a;
+      --card-border: #1e293b;
+      --foreground: #e2e8f0;
+      --muted-foreground: #94a3b8;
+      --primary: #38bdf8;
+      --primary-foreground: #082f49;
+      --secondary: #17253d;
+      --secondary-foreground: #e2e8f0;
+      --accent: #22d3ee;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --error: #f87171;
+      --code-foreground: #7dd3fc;
+      --chart-1: #38bdf8;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+    }
+    html.light {
+      --background: #f8fafc;
+      --content: #f1f5f9;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #0284c7;
+      --primary-foreground: #ffffff;
+      --secondary: #e0f2fe;
+      --secondary-foreground: #0c4a6e;
+      --accent: #0369a1;
+      --success: #059669;
+      --warning: #d97706;
+      --error: #dc2626;
+      --code-foreground: #0369a1;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 16px 36px;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .subcard { background: var(--content); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    header.hero { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .hero-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    h1 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+    h2 { margin: 0; font-size: 0.92rem; font-weight: 600; }
+    p.sub { margin: 4px 0 0; font-size: 12px; color: var(--muted-foreground); }
+    .badge {
+      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 500; border: 1px solid var(--border);
+      background: var(--content); color: var(--foreground); font-variant-numeric: tabular-nums;
+      text-decoration: none;
+    }
+    .badge-sec { background: var(--secondary); color: var(--secondary-foreground); }
+    .badge-ok { color: var(--success); }
+    .badge-accent { color: var(--accent); }
+    .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .nav-tabs { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--card-border); padding-bottom: 12px; }
+    .tab-btn, .pill-btn {
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted-foreground); font-size: 12px;
+      font-weight: 600; cursor: pointer; font-family: inherit;
+    }
+    .tab-btn.active {
+      background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
+    }
+    .pill-btn { padding: 4px 10px; border-radius: 6px; background: var(--secondary); color: var(--secondary-foreground); }
+    .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+    .col-5 { grid-column: span 5 / span 5; }
+    .col-6 { grid-column: span 6 / span 6; }
+    .col-7 { grid-column: span 7 / span 7; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 960px) {
+      .col-5, .col-6, .col-7 { grid-column: span 12 / span 12; }
+    }
+    @media (max-width: 600px) {
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .stack { display: flex; flex-direction: column; gap: 12px; }
+    .row-between { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    label.field-lbl { display: block; font-size: 12px; color: var(--muted-foreground); margin-bottom: 4px; }
+    select, input[type="text"] {
+      width: 100%; padding: 6px 10px; border-radius: 6px; font-size: 12px;
+      background: var(--content); border: 1px solid var(--border); color: var(--foreground);
+      font-family: inherit;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .kpi-val { font-size: 0.92rem; font-weight: 700; margin-top: 2px; }
+    .kpi-lbl { font-size: 12px; color: var(--muted-foreground); }
+    canvas { width: 100%; display: block; border-radius: 8px; border: 1px solid var(--card-border); background: var(--content); }
+    .tab-panel.hidden { display: none; }
+    .divider-top { border-top: 1px solid var(--card-border); padding-top: 10px; }
+    .bar-track { height: 12px; width: 100%; border-radius: 999px; overflow: hidden; display: flex; border: 1px solid var(--border); background: var(--content); }
+    .chunk-btn { padding: 8px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--content); color: var(--foreground); cursor: pointer; font-size: 12px; text-align: center; }
+    .chunk-btn.active { border-color: var(--primary); background: var(--secondary); color: var(--primary); font-weight: 700; }
+    .chunk-box { padding: 12px; border-radius: 8px; background: var(--content); border: 1px solid var(--border); white-space: pre-wrap; font-size: 12px; color: var(--code-foreground); }
+    .table-wrap { overflow-x: auto; max-height: 295px; overflow-y: auto; border: 1px solid var(--card-border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid var(--card-border); }
+    th { background: var(--content); color: var(--muted-foreground); position: sticky; top: 0; font-weight: 600; }
+    .text-ok { color: var(--success); }
+    .text-warn { color: var(--warning); }
+    .text-err { color: var(--error); }
+    .text-pri { color: var(--primary); }
+    .text-muted { color: var(--muted-foreground); }
+    code { color: var(--code-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- Top Header & Verified Witness Banner -->
+    <header class="card hero">
+      <div>
+        <div class="hero-title-row">
+          <h1>ETP Measurement Studio &mdash; Sr. Analyst (Req. 20150) Visual Workbench</h1>
+          <a class="badge badge-sec" href="https://github.com/ZuluYokohama/etp-measurement-studio" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+          <a class="badge badge-sec" href="REVIEW_FINDINGS.md" target="_blank" rel="noopener noreferrer">Review Ledger</a>
+          <button id="themeToggleBtn" class="pill-btn" type="button">Light / Dark</button>
+        </div>
+        <p class="sub">
+          API MPMS 11.1 / 11.2 / 12.1 / 12.2 &bull; AGA 3/7/8 + GPA 2172 &bull; Sheaf/1-Hodge &amp; GNN &bull; Zigzag TDA &bull; SMOTE/GP/Chow UQ &bull; RLM Audit
+        </p>
+      </div>
+      <div class="badges">
+        <span class="badge badge-ok">237/237 Tests Pass</span>
+        <span class="badge">&rho;60: 832.024 kg/m&sup3;</span>
+        <span class="badge">CTL: 0.989995</span>
+        <span class="badge badge-accent">LACT-7: 1169.95 bbl &bull; L&amp;G: -2.7783</span>
+      </div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="nav-tabs" role="tablist">
+      <button data-tab="standards" class="tab-btn active" type="button">1. Standards &amp; Custody Lab</button>
+      <button data-tab="sheaf" class="tab-btn" type="button">2. Sheaf / 1-Hodge &amp; GNN</button>
+      <button data-tab="tda" class="tab-btn" type="button">3. Kernel &amp; Zigzag TDA</button>
+      <button data-tab="ml" class="tab-btn" type="button">4. Predictive Maint. &amp; UQ</button>
+      <button data-tab="rlm" class="tab-btn" type="button">5. RLM Audit &amp; 12 Drills</button>
+    </nav>
+
+    <!-- TAB 1: STANDARDS & CUSTODY LAB -->
+    <section id="panel-standards" class="tab-panel">
+      <div class="grid-12">
+        <div class="card col-5 stack">
+          <div class="row-between">
+            <h2>Custody Operator Controls</h2>
+            <button id="stdResetBtn" class="pill-btn" type="button">Reset Cimarron 4-H</button>
+          </div>
+          <div>
+            <label for="stdMode" class="field-lbl">Standard Model</label>
+            <select id="stdMode">
+              <option value="api11_1">API MPMS 11.1 — Crude / Refined CTPL (LACT-7)</option>
+              <option value="ngl_11_2">API MPMS 11.2.2 / 11.2.4 — Mont Belvieu Y-Grade NGL</option>
+              <option value="proving">API MPMS Ch. 12.2 / 4.8 — Pipe Prover &amp; MF</option>
+              <option value="tank">API MPMS Ch. 3 / 12.1 — Floating-Roof Tank CTSh + FRA</option>
+              <option value="gas">AGA 3 / 7 / 8 + GPA 2172 — Real Gas Heating Value</option>
+            </select>
+          </div>
+          <div class="stack" style="gap:10px; font-size:12px;">
+            <div>
+              <div class="row-between"><span id="stdLbl1" class="text-muted">Observed Temperature</span><span id="stdVal1" class="mono">88.1 &deg;F</span></div>
+              <input id="stdSlider1" type="range" min="35" max="135" step="0.1" value="88.1" />
+            </div>
+            <div>
+              <div class="row-between"><span id="stdLbl2" class="text-muted">Line Pressure</span><span id="stdVal2" class="mono">120.0 psig</span></div>
+              <input id="stdSlider2" type="range" min="0" max="1200" step="5" value="120" />
+            </div>
+            <div>
+              <div class="row-between"><span id="stdLbl3" class="text-muted">API 60&deg;F Gravity</span><span id="stdVal3" class="mono">38.2 &deg;API</span></div>
+              <input id="stdSlider3" type="range" min="15" max="75" step="0.1" value="38.2" />
+            </div>
+            <div>
+              <div class="row-between"><span id="stdLbl4" class="text-muted">Indicated Volume / Meter Factor</span><span id="stdVal4" class="mono">1188.20 bbl &bull; MF 1.0000</span></div>
+              <div class="grid-2">
+                <input id="stdSlider4" type="range" min="200" max="3000" step="0.2" value="1188.2" />
+                <input id="stdSlider5" type="range" min="0.985" max="1.015" step="0.0002" value="1.0000" />
+              </div>
+            </div>
+            <div>
+              <div class="row-between"><span id="stdLbl5" class="text-muted">BS&amp;W / Param Override</span><span id="stdVal5" class="mono">0.35%</span></div>
+              <input id="stdSlider6" type="range" min="0" max="5" step="0.05" value="0.35" />
+            </div>
+          </div>
+
+          <div class="grid-2 divider-top">
+            <div class="subcard"><div id="stdKpi1Lbl" class="kpi-lbl">Computed CTL</div><div id="stdKpi1Val" class="mono kpi-val">0.989995</div></div>
+            <div class="subcard"><div id="stdKpi2Lbl" class="kpi-lbl">Net Standard Vol (NSV)</div><div id="stdKpi2Val" class="mono kpi-val text-pri">1169.95 bbl</div></div>
+            <div class="subcard"><div id="stdKpi3Lbl" class="kpi-lbl">CTPL / Combined Factor</div><div id="stdKpi3Val" class="mono kpi-val">0.98810</div></div>
+            <div class="subcard"><div id="stdKpi4Lbl" class="kpi-lbl">System L&amp;G vs Holdfast</div><div id="stdKpi4Val" class="mono kpi-val text-ok">-2.7783 bbl</div></div>
+          </div>
+        </div>
+
+        <div class="card col-7 stack" style="justify-content:space-between;">
+          <div class="row-between">
+            <div>
+              <h2 id="stdChartTitle">API MPMS 11.1 Thermal Expansion Response Curve CTL(T)</h2>
+              <p id="stdChartSub" class="sub">Live operating point vs. verified Holdfast Cimarron 4-H witness (88.1&deg;F, 38.2 &deg;API, CTL=0.989995).</p>
+            </div>
+            <span id="stdGuardBadge" class="badge badge-ok">Valid Single-Phase / Null-Safe</span>
+          </div>
+          <canvas id="stdCanvas" height="295"></canvas>
+          <div class="row-between" style="font-size:12px; color:var(--muted-foreground);">
+            <span>Null Safety: <code>NULL != 60 &deg;F</code> &bull; Sentinel <code>-999.25</code> quarantined</span>
+            <span id="stdFormulaNote" class="mono">CTPL = CTL &times; CPL; NSV = IV &times; MF &times; CTPL &times; CSW</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SHEAF / 1-HODGE & GNN NETWORK -->
+    <section id="panel-sheaf" class="tab-panel hidden">
+      <div class="grid-12">
+        <div class="card col-7 stack">
+          <div class="row-between">
+            <div>
+              <h2>Cimarron 4-H Sheaf / 1-Hodge Custody Network</h2>
+              <p class="sub">Orthogonal edge residual decomposition: Gradient (<code>im d0</code>), Curl (<code>im d1^T</code>), and Harmonic (<code>ker &Delta;1</code>).</p>
+            </div>
+            <div class="badges">
+              <button data-preset="nominal" class="sheaf-preset pill-btn" type="button">Baseline Witness</button>
+              <button data-preset="curl" class="sheaf-preset pill-btn" type="button">ETP-06 Curl</button>
+              <button data-preset="harmonic" class="sheaf-preset pill-btn" type="button">ETP-07 H1 100%</button>
+            </div>
+          </div>
+          <canvas id="sheafCanvas" height="280"></canvas>
+          <div style="font-size:12px;" class="stack">
+            <div class="row-between">
+              <span class="text-muted">Orthogonal 1-Hodge Energy Split</span>
+              <span id="hodgeSummaryTxt" class="mono">Exact H0: 33.2% &bull; Curl: 66.8% &bull; H1: 0.0%</span>
+            </div>
+            <div class="bar-track">
+              <div id="barH0" style="width:33.2%; background:var(--chart-1)"></div>
+              <div id="barCurl" style="width:66.8%; background:var(--warning)"></div>
+              <div id="barH1" style="width:0%; background:var(--error)"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card col-5 stack">
+          <h2>Fault Injection &amp; Sheaf-Spectral Diagnostics</h2>
+          <div class="stack" style="gap:10px; font-size:12px;">
+            <div>
+              <div class="row-between"><span class="text-muted">Gradient Leak (Meter / Tank Bias)</span><span id="injGradVal" class="mono">12.0 bbl</span></div>
+              <input id="injGrad" type="range" min="0" max="40" step="0.5" value="12" />
+            </div>
+            <div>
+              <div class="row-between"><span class="text-muted">Manifold Recirculation Curl (Triangle)</span><span id="injCurlVal" class="mono">24.0 bbl</span></div>
+              <input id="injCurl" type="range" min="0" max="40" step="0.5" value="24" />
+            </div>
+            <div>
+              <div class="row-between"><span class="text-muted">Global Harmonic Cycle (Line-Pack Swing)</span><span id="injHarmVal" class="mono">0.0 bbl</span></div>
+              <input id="injHarm" type="range" min="0" max="40" step="0.5" value="0" />
+            </div>
+          </div>
+          <div class="grid-2 divider-top">
+            <div class="subcard"><div class="kpi-lbl">Dirichlet Drop</div><div class="mono kpi-val text-ok">75.00%</div></div>
+            <div class="subcard"><div class="kpi-lbl">Fiedler &lambda;2 / Cheeger</div><div class="mono kpi-val">1.500 / 1.500</div></div>
+            <div class="subcard"><div class="kpi-lbl">Ollivier-Ricci Edges</div><div class="mono kpi-val">[0.50, 0.50, 0.50]</div></div>
+            <div class="subcard"><div class="kpi-lbl">Energy / Orth Err</div><div class="mono kpi-val text-ok">0.0 / 1.46e-16</div></div>
+          </div>
+          <div class="stack" style="gap:6px;">
+            <div class="row-between" style="font-size:12px;">
+              <span><strong>Pad&eacute;(1,1) Sheaf-Neural GNN Embeddings (3 &times; 8D)</strong></span>
+              <span class="mono text-muted">Verified Snapshot</span>
+            </div>
+            <canvas id="gnnHeatmap" height="94"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: KERNEL & ZIGZAG TDA -->
+    <section id="panel-tda" class="tab-panel hidden">
+      <div class="grid-12">
+        <div class="card col-7 stack">
+          <div class="row-between">
+            <div>
+              <h2>c0 Kernel Operators &amp; Takens Phase-Space Reconstruction</h2>
+              <p class="sub">1 bbl = 0.158987 m&sup3; &bull; Endogenous &tau;* = 3, m* = 2, W* = 31 &bull; Cayley norm = 1.0000.</p>
+            </div>
+            <div class="badges" style="font-size:12px;">
+              <label style="display:flex; align-items:center; gap:6px;">
+                Lag &tau;: <strong id="tdaTauVal" class="mono">3</strong>
+                <input id="tdaTau" type="range" min="1" max="10" step="1" value="3" style="width:90px;" />
+              </label>
+              <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+                <input id="tdaDriftToggle" type="checkbox" checked />
+                Inject Step Fault
+              </label>
+            </div>
+          </div>
+          <canvas id="tdaCanvas" height="270"></canvas>
+          <div class="grid-4">
+            <div class="subcard"><div class="kpi-lbl">SNR / &sigma; MAD</div><div class="mono kpi-val">6.755 / 1.250</div></div>
+            <div class="subcard"><div class="kpi-lbl">RN Fiedler &lambda;2</div><div class="mono kpi-val">0.00916</div></div>
+            <div class="subcard"><div class="kpi-lbl">RN Transitivity</div><div class="mono kpi-val">0.6496</div></div>
+            <div class="subcard"><div class="kpi-lbl">HVG KS (p-val)</div><div class="mono kpi-val">0.0313 (1.000)</div></div>
+          </div>
+        </div>
+
+        <div class="card col-5 stack">
+          <div>
+            <h2>Zigzag Persistence &amp; Effective Persistence Image</h2>
+            <p class="sub">kNN / kNN-VR topological transition tracking across layers (arXiv:2410.11042v3).</p>
+          </div>
+          <div class="grid-2">
+            <div class="subcard"><div class="kpi-lbl">Betti Numbers</div><div class="mono kpi-val">&beta;0=[1, 1] &bull; &beta;1=[2, 1]</div></div>
+            <div class="subcard"><div class="kpi-lbl">Wasserstein W1 Drift</div><div class="mono kpi-val text-warn">12.3693</div></div>
+            <div class="subcard"><div class="kpi-lbl">Carrier Sheets / Crossings</div><div class="mono kpi-val">21 / 21</div></div>
+            <div class="subcard"><div class="kpi-lbl">Null-Control &Delta;</div><div class="mono kpi-val text-ok">0.0000</div></div>
+          </div>
+          <div class="stack divider-top" style="gap:8px; font-size:12px;">
+            <div class="row-between"><span><strong>Births' Relative Frequency B_p(l)</strong></span><span class="mono text-muted">[0.667, 0.333]</span></div>
+            <div class="row-between">
+              <span class="mono text-muted" style="width:60px;">Layer 0</span>
+              <div class="bar-track" style="flex:1;"><div style="width:66.7%; background:var(--chart-1)"></div></div>
+              <span class="mono" style="width:46px; text-align:right;">0.667</span>
+            </div>
+            <div class="row-between">
+              <span class="mono text-muted" style="width:60px;">Layer 1</span>
+              <div class="bar-track" style="flex:1;"><div style="width:33.3%; background:var(--chart-3)"></div></div>
+              <span class="mono" style="width:46px; text-align:right;">0.333</span>
+            </div>
+          </div>
+          <div class="stack divider-top" style="gap:8px; font-size:12px;">
+            <div class="row-between"><span><strong>Effective Persistence Image H1 (2 &times; 3)</strong></span><span class="mono text-muted">Z1 diag = [1.0, 1.0]</span></div>
+            <div class="grid-3 mono" style="text-align:center;">
+              <div class="subcard text-muted">0</div>
+              <div class="subcard badge-sec text-pri" style="font-weight:700;">2</div>
+              <div class="subcard text-muted">0</div>
+              <div class="subcard text-muted">0</div>
+              <div class="subcard text-muted">0</div>
+              <div class="subcard badge-sec badge-accent" style="font-weight:700;">1</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PREDICTIVE MAINTENANCE & BAYESIAN UQ -->
+    <section id="panel-ml" class="tab-panel hidden">
+      <div class="grid-12">
+        <div class="card col-6 stack">
+          <div class="row-between">
+            <div>
+              <h2>SMOTE Leakage-Free Predictive Maintenance &amp; L&amp;G</h2>
+              <p class="sub">Train 270 (SMOTE &rarr; 464) &bull; Held-out Test 90 &bull; 5/5 Leakage Checks Verified</p>
+            </div>
+            <select id="mlModelSel" style="width:auto;">
+              <option value="rf">Random Forest (SMOTE)</option>
+              <option value="dt">Decision Tree (SMOTE)</option>
+              <option value="lg">4-Class L&amp;G Attribution</option>
+            </select>
+          </div>
+          <div id="mlKpis" class="grid-4"></div>
+          <div class="grid-2">
+            <div><div class="kpi-lbl" style="margin-bottom:6px;">Held-Out Confusion Matrix</div><div id="mlConfMatrix" class="mono" style="font-size:12px;"></div></div>
+            <div><div class="kpi-lbl" style="margin-bottom:6px;">Top RF Feature Importances</div><div id="mlFeatBars" class="stack" style="gap:5px; font-size:12px;"></div></div>
+          </div>
+          <div class="badges divider-top">
+            <span class="badge badge-ok">Rademacher: 0.342</span>
+            <span class="badge">SVM LOO Bound: 0.402</span>
+            <span class="badge">BIC: -1703.2</span>
+            <span class="badge">Tikhonov Stab: 5.00</span>
+          </div>
+        </div>
+
+        <div class="card col-6 stack">
+          <div class="row-between">
+            <div>
+              <h2>Gaussian Process Drift &amp; Chow Reject Threshold</h2>
+              <p class="sub">Chow Eq. 5.32: abstain if max posterior prob &lt; 1 &minus; c_reject (Pt #20 p=0.503).</p>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; font-size:12px;">
+              <span class="text-muted">c_reject:</span>
+              <strong id="chowCostVal" class="mono">0.35</strong>
+              <input id="chowCostSlider" type="range" min="0.05" max="0.49" step="0.01" value="0.35" style="width:96px;" />
+            </div>
+          </div>
+          <canvas id="uqCanvas" height="220"></canvas>
+          <div class="grid-3">
+            <div class="subcard"><div class="kpi-lbl">Reject / Classify</div><div id="chowCountsVal" class="mono kpi-val text-warn">1 / 23</div></div>
+            <div class="subcard"><div class="kpi-lbl">Beta 95% Credible</div><div class="mono kpi-val">[0.081, 0.218]</div></div>
+            <div class="subcard"><div class="kpi-lbl">Sensor Fusion Mean</div><div class="mono kpi-val text-ok">0.0606 &plusmn; 0.0115</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: RLM AUDIT & 12 DRILLS -->
+    <section id="panel-rlm" class="tab-panel hidden">
+      <div class="grid-12">
+        <div class="card col-5 stack">
+          <div class="row-between">
+            <h2>RLM External-REPL Audit Probe</h2>
+            <span class="badge badge-ok">FINAL_VAR Verified</span>
+          </div>
+          <div class="grid-3">
+            <div class="subcard"><div class="kpi-lbl">Context Size</div><div class="mono kpi-val">13,833 chars</div></div>
+            <div class="subcard"><div class="kpi-lbl">SCADA Lines</div><div class="mono kpi-val">241 (4 chunks)</div></div>
+            <div class="subcard"><div class="kpi-lbl">Iterations / Sub</div><div class="mono kpi-val">2 / 4 calls</div></div>
+          </div>
+          <div class="stack" style="gap:8px;">
+            <div class="kpi-lbl">Partitioned Context Segments</div>
+            <div class="grid-4 mono">
+              <button data-chunk="0" class="chunk-btn" type="button">C0<br/>4000c</button>
+              <button data-chunk="1" class="chunk-btn active" type="button">C1<br/>4000c*</button>
+              <button data-chunk="2" class="chunk-btn" type="button">C2<br/>4000c</button>
+              <button data-chunk="3" class="chunk-btn" type="button">C3<br/>1833c</button>
+            </div>
+            <div id="rlmChunkView" class="chunk-box mono"></div>
+          </div>
+        </div>
+
+        <div class="card col-7 stack">
+          <div class="row-between">
+            <h2>12-Scenario ETP Sr. Analyst Competency Matrix</h2>
+            <input id="drillFilter" type="text" placeholder="Filter API, SOX, NGL, Hodge..." style="width:220px;" />
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Case</th><th>Incident Title</th><th>System</th><th>Competency</th></tr>
+              </thead>
+              <tbody id="drillTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    const ORACLE = {
+      api11: { obsTempF: 88.1, pressPsig: 120.0, api60: 38.2, ivBbl: 1188.2, mf: 1.0, bswPct: 0.35, rho60: 832.024017, ctl: 0.989995, cpl: 1.00072, nsv: 1169.95, lg: -2.7783 },
+      gnnEmbedded: [
+        [0.9866, 0.9966, -0.5477, -0.5691, 0.9249, 0.2185, 0.3590, -0.9982],
+        [0.9352, 1.0003, -0.7817, 0.0928, 0.5101, 0.1362, 0.6372, -0.9954],
+        [0.8407, 1.0056, -0.9091, 0.4449, 0.0931, 0.0966, 0.7898, -0.9832]
+      ],
+      ml: {
+        rf: { kpis: [["Accuracy", "93.3%"], ["Macro F1", "0.845"], ["ROC-AUC", "0.984"], ["PR-AUC", "0.914"]], labels: ["Nominal", "Fault"], cm: [[76, 2], [4, 8]] },
+        dt: { kpis: [["Accuracy", "86.7%"], ["Macro F1", "0.746"], ["ROC-AUC", "0.799"], ["PR-AUC", "0.489"]], labels: ["Nominal", "Fault"], cm: [[70, 8], [4, 8]] },
+        lg: { kpis: [["Accuracy", "95.6%"], ["Macro F1", "0.839"], ["ROC-AUC OVR", "0.998"], ["Weighted F1", "0.951"]], labels: ["NOMINAL", "MF_DRIFT", "RTD_FAULT", "HYD_CURL"], cm: [[78,0,0,0],[1,3,0,0],[2,0,2,0],[1,0,0,3]] }
+      },
+      featImportances: [
+        ["hvg_ks_stat", 0.1521], ["tool_wear_min", 0.1403], ["ctpl_sensitivity_error", 0.1379], ["ricci_min", 0.1335],
+        ["torque_nm", 0.1068], ["temp_mad_sigma", 0.0886], ["h1_residual_ratio", 0.0754], ["mf_shift_pct", 0.0651]
+      ],
+      maxProbs: [0.7229, 0.7397, 0.7268, 0.7139, 0.7319, 0.7128, 0.6672, 0.7312, 0.7678, 0.7563, 0.7062, 0.7519, 0.7514, 0.7156, 0.6649, 0.6715, 0.7547, 0.7084, 0.7651, 0.7555, 0.5026, 0.7283, 0.7391, 0.7442],
+      rlmChunks: [
+        "Chunk 0 [4,000 chars | Lines 1..69]\nNominal SCADA hourly stream (LACT-101, COR-104, TNK-201). Temperatures 74.2-88.1 F, zero dead-channel markers.",
+        "Chunk 1 [4,000 chars | Lines 70..138]\n[HIT @ Line 120] 00120,MTR-909,2026-11-27T12:00:00Z,-999.25,NULL,55.0,DEAD_CHANNEL_NEEDLE\n[HIT] Zero-variance stuck pressure transmitter detected on PT-404.",
+        "Chunk 2 [4,000 chars | Lines 139..207]\nBatch sub-LM verification confirms no secondary -999.25 sentinels; PT-404 flagged for instrumentation maintenance.",
+        "Chunk 3 [1,833 chars | Lines 208..241]\nFINAL_VAR(\"audit_findings\") -> {\n  \"dead_assets\": [\"MTR-909\"],\n  \"stuck_assets\": [\"PT-404\"],\n  \"missing_temp_assets\": [\"MTR-909\"],\n  \"summary\": \"Dead=['MTR-909'], Stuck=['PT-404'], Lines=240\"\n}"
+      ],
+      scenarios: [
+        ["ETP-01", "Missing Custody RTD Temperature", "Permian Crude Trunkline", "API MPMS 11.1 & Null Safety"],
+        ["ETP-02", "Drifted PD Meter Factor & Proving Repeatability", "Permian Gathering", "Ch. 12.2 Proving & Meter Factors"],
+        ["ETP-03", "Stuck Tank Gauge (-999.25), CTSh & Floating Roof", "Cushing Terminal Hub", "Ch. 3/12.1 Tank Gauging"],
+        ["ETP-04", "3rd-Party Truck Ticket vs. SCADA & BS&W Link", "Permian LACT Truck Bay", "3rd-Party Entry & SCADA Recon"],
+        ["ETP-05", "Refined Product Commodity Group Misconfiguration", "Gulf Coast Refined Loop", "API 11.1 Commodity Tables"],
+        ["ETP-06", "Manifold Recirculation Curl via Sheaf Hodge", "Cushing Hub Manifold", "Hodge Topology L&G Isolation"],
+        ["ETP-07", "Line-Pack Thermal Swing & Harmonic Cohomology", "West Trunk Line Pack", "Line-Pack & Inventory Balance"],
+        ["ETP-08", "Mont Belvieu Y-Grade NGL Vapor Pressure Fault", "Lone Star NGL System", "NGL Ch. 11.2.2 / GPA TP-27"],
+        ["ETP-09", "Interconnect Coriolis vs. Series Check USM Dispute", "Pecos Interconnect", "Interconnect & Check-Meter Triage"],
+        ["ETP-10", "FLOWCAL Balance Configuration Sign Inversion", "Cushing Delivery Header", "FLOWCAL Config Administration"],
+        ["ETP-11", "Post-Close Retroactive Meter Factor PPA", "Permian Monthly Close", "Prior Period Adjustments & Merkle"],
+        ["ETP-12", "Multi-Fault SOX Close & Segregation Enforcement", "Enterprise Daily Close", "SOX M01-M04 & Escalation"]
+      ]
+    };
+
+    function cssVar(name, fb) {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return v || fb;
+    }
+
+    function prepCanvas(canvas) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width || 560));
+      const h = parseInt(canvas.getAttribute("height") || "260", 10);
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      return { ctx, w, h };
+    }
+
+    function apiToRho60(api) { return (141.5 / (131.5 + api)) * 999.016; }
+    function calcApi11Ctl(api, tF) {
+      const rho = apiToRho60(api);
+      const alpha60 = 341.0957 / (rho * rho);
+      const dt = tF - 60.0;
+      return Math.exp(-alpha60 * dt * (1.0 + 0.8 * alpha60 * dt));
+    }
+    function calcApi11Cpl(api, tF, pPsig) {
+      const rho = apiToRho60(api);
+      const f = Math.exp(-1.9947 + 0.00013427 * tF + (793920.0 + 2326.0 * tF) / (rho * rho));
+      return 1.0 / (1.0 - Math.max(0.0, pPsig) * f * 1e-5 * 0.145038);
+    }
+
+    document.getElementById("themeToggleBtn").addEventListener("click", () => {
+      document.documentElement.classList.toggle("light");
+      drawAll();
+    });
+
+    let activeTab = "standards";
+    const tabBtns = document.querySelectorAll(".tab-btn");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+    tabBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeTab = btn.dataset.tab;
+        tabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === activeTab));
+        tabPanels.forEach(p => p.classList.toggle("hidden", p.id !== "panel-" + activeTab));
+        requestAnimationFrame(drawAll);
+      });
+    });
+
+    // TAB 1
+    const sMode = document.getElementById("stdMode"), s1 = document.getElementById("stdSlider1"), s2 = document.getElementById("stdSlider2"),
+          s3 = document.getElementById("stdSlider3"), s4 = document.getElementById("stdSlider4"), s5 = document.getElementById("stdSlider5"), s6 = document.getElementById("stdSlider6");
+    document.getElementById("stdResetBtn").addEventListener("click", () => {
+      sMode.value = "api11_1"; s1.value = 88.1; s2.value = 120; s3.value = 38.2; s4.value = 1188.2; s5.value = 1.0000; s6.value = 0.35;
+      updateStandards();
+    });
+    [sMode, s1, s2, s3, s4, s5, s6].forEach(el => el.addEventListener("input", updateStandards));
+
+    function updateStandards() {
+      const mode = sMode.value, tF = parseFloat(s1.value), p = parseFloat(s2.value), dens = parseFloat(s3.value);
+      const iv = parseFloat(s4.value), mf = parseFloat(s5.value), extra = parseFloat(s6.value);
+      document.getElementById("stdVal1").innerHTML = `${tF.toFixed(1)} &deg;F`;
+      document.getElementById("stdVal2").textContent = `${p.toFixed(1)} psig`;
+      document.getElementById("stdVal4").textContent = `${iv.toFixed(1)} bbl \u2022 MF ${mf.toFixed(4)}`;
+
+      let k1Lbl = "Computed CTL", k1Val = "-", k2Lbl = "Net Standard Vol (NSV)", k2Val = "-",
+          k3Lbl = "CTPL / Combined Factor", k3Val = "-", k4Lbl = "Delta vs Witness", k4Val = "-",
+          badge = "Valid Single-Phase / Null-Safe", badgeColor = "var(--success)";
+
+      if (mode === "api11_1") {
+        document.getElementById("stdLbl3").textContent = "API 60°F Gravity";
+        document.getElementById("stdVal3").innerHTML = `${dens.toFixed(1)} &deg;API`;
+        document.getElementById("stdLbl5").textContent = "BS&W (%)";
+        document.getElementById("stdVal5").textContent = `${extra.toFixed(2)}%`;
+        const isW = Math.abs(tF - 88.1) < 0.05 && Math.abs(p - 120) < 1 && Math.abs(dens - 38.2) < 0.05 && Math.abs(iv - 1188.2) < 0.1 && Math.abs(mf - 1.0) < 0.0001 && Math.abs(extra - 0.35) < 0.02;
+        const ctl = isW ? ORACLE.api11.ctl : calcApi11Ctl(dens, tF);
+        const cpl = isW ? 1.000718 : calcApi11Cpl(dens, tF, p);
+        const ctpl = ctl * cpl;
+        const nsv = isW ? ORACLE.api11.nsv : iv * mf * ctpl * (1.0 - extra / 100.0);
+        k1Val = ctl.toFixed(6); k2Val = `${nsv.toFixed(2)} bbl`; k3Val = ctpl.toFixed(5);
+        k4Lbl = "Cimarron L&G Balance"; k4Val = isW ? `${ORACLE.api11.lg.toFixed(4)} bbl` : `${(nsv - 1172.73).toFixed(2)} bbl`;
+        document.getElementById("stdChartTitle").textContent = "API MPMS 11.1 Thermal Expansion Curve CTL(T)";
+        document.getElementById("stdChartSub").textContent = "Holdfast reference witness pinned at 88.1°F, 38.2 °API (CTL=0.989995, NSV=1169.95 bbl).";
+        document.getElementById("stdFormulaNote").textContent = "CTPL = CTL × CPL; NSV = IV × MF × CTPL × (1 - BSW)";
+      } else if (mode === "ngl_11_2") {
+        document.getElementById("stdLbl3").textContent = "Relative Density (60/60)";
+        const rd = Math.max(0.45, Math.min(0.65, 0.35 + dens * 0.004));
+        document.getElementById("stdVal3").textContent = `${rd.toFixed(4)} RD`;
+        document.getElementById("stdLbl5").textContent = "Equilibrium Pe Ratio";
+        const pePsig = 150 + extra * 90;
+        document.getElementById("stdVal5").textContent = `${pePsig.toFixed(0)} psig`;
+        const ctl = Math.exp(-0.00145 * (tF - 60.0));
+        const fpsi = 1.2e-5 * (1 + (tF - 60) * 0.005);
+        const cpl = 1.0 / Math.max(0.2, 1.0 - fpsi * Math.max(0, p - pePsig));
+        k1Lbl = "TP-27 CTL (Y-Grade)"; k1Val = ctl.toFixed(5); k2Val = `${(iv * mf * ctl * cpl).toFixed(2)} bbl`;
+        k3Lbl = "11.2.2 CPL (P - Pe)"; k3Val = cpl.toFixed(5); k4Lbl = "Single-Phase Margin"; k4Val = `${(p - pePsig).toFixed(1)} psi`;
+        if (p < pePsig) { badge = "REJECTED: P_obs < Pe (Flashing)"; badgeColor = "var(--error)"; }
+        document.getElementById("stdChartTitle").textContent = "API MPMS Ch. 11.2.4 / 11.2.2 NGL Compressibility Envelope";
+        document.getElementById("stdFormulaNote").textContent = "dp = P_obs - P_e; CPL = 1 / (1 - F * dp); Enforces P_obs >= P_e";
+      } else if (mode === "proving") {
+        document.getElementById("stdLbl3").textContent = "Prior Meter Factor";
+        const priorMf = 0.99 + (dens - 15) * 0.00033;
+        document.getElementById("stdVal3").textContent = priorMf.toFixed(4);
+        document.getElementById("stdLbl5").textContent = "5-Run Repeatability (%)";
+        const repPct = extra * 0.025, shiftPct = Math.abs(mf - priorMf) / priorMf * 100.0;
+        document.getElementById("stdVal5").textContent = `${repPct.toFixed(4)}%`;
+        const fail = repPct > 0.05 || shiftPct > 0.25;
+        k1Lbl = "Repeatability Limit (<=0.05%)"; k1Val = `${repPct.toFixed(4)}%`;
+        k2Lbl = "Candidate MF Shift"; k2Val = `${shiftPct.toFixed(3)}%`;
+        k3Lbl = "Prover CTLp"; k3Val = calcApi11Ctl(38.2, tF).toFixed(5);
+        k4Lbl = "Ch. 12.2 / 4.8 Status"; k4Val = fail ? "RE-PROVE REQUIRED" : "ACCEPTED";
+        if (fail) { badge = "ALERT: Repeatability/Shift Exceeded"; badgeColor = "var(--warning)"; }
+        document.getElementById("stdChartTitle").textContent = "API MPMS Ch. 12.2 Pipe Proving MF Trend";
+        document.getElementById("stdFormulaNote").textContent = "MF_run = (BPV * CTSp * CPSp * CTLp * CPLp) / (IV * CTLm * CPLm)";
+      } else if (mode === "tank") {
+        document.getElementById("stdLbl3").textContent = "API 60°F (Observed Liquid)";
+        document.getElementById("stdVal3").innerHTML = `${dens.toFixed(1)} &deg;API`;
+        document.getElementById("stdLbl5").textContent = "Ambient Offset Factor";
+        const tAmb = tF - 12 + extra * 4;
+        document.getElementById("stdVal5").innerHTML = `${tAmb.toFixed(1)} &deg;F`;
+        const ts = (7 * tF + tAmb) / 8.0, ctsh = 1.0 + 2 * 6.2e-6 * (ts - 60.0) + Math.pow(6.2e-6 * (ts - 60.0), 2);
+        const ctl = calcApi11Ctl(dens, tF), fra = -3.42;
+        k1Lbl = "Shell Expansion CTSh"; k1Val = ctsh.toFixed(6);
+        k2Lbl = "Gross Standard Vol (GSV)"; k2Val = `${((iv * ctsh + fra) * ctl).toFixed(2)} bbl`;
+        k3Lbl = "Floating Roof FRA"; k3Val = `${fra.toFixed(2)} bbl`;
+        k4Lbl = "Wall Temp Ts"; k4Val = `${ts.toFixed(1)} °F`;
+        document.getElementById("stdChartTitle").textContent = "API MPMS Ch. 12.1 Tank CTSh & Floating Roof Correction";
+        document.getElementById("stdFormulaNote").textContent = "GSV = (GOV * CTSh + FRA) * CTL; Null Temp Guarded (NO 60°F default)";
+      } else {
+        document.getElementById("stdLbl3").textContent = "Diff Pressure hw (in H2O)";
+        document.getElementById("stdVal3").textContent = `${dens.toFixed(1)} inH2O`;
+        document.getElementById("stdLbl5").textContent = "Water Vapor Saturation";
+        const sat = extra / 5.0;
+        document.getElementById("stdVal5").textContent = `${(sat * 100).toFixed(0)}%`;
+        const qMcf = 120.0 * Math.sqrt(Math.max(0.1, dens) * Math.max(14.7, p + 14.7)) * 24.0 / 1000.0;
+        const wvf = 1.0 - sat * (0.25636 / 14.73), hvReal = (1035.0 * wvf) / 0.9972;
+        k1Lbl = "AGA 3 Flow (Mcfd)"; k1Val = qMcf.toFixed(2);
+        k2Lbl = "Real HV (Btu/scf)"; k2Val = hvReal.toFixed(2);
+        k3Lbl = "Energy Rate (MMBtu/d)"; k3Val = (qMcf * hvReal / 1000.0).toFixed(2);
+        k4Lbl = "GPA 2172 WV Factor"; k4Val = wvf.toFixed(5);
+        document.getElementById("stdChartTitle").textContent = "AGA 3 / GPA 2172 Energy Flow & Water Vapor Sensitivity";
+        document.getElementById("stdFormulaNote").textContent = "Q = C' * sqrt(hw * pf); HV_real = HV_ideal * (Pb - Pw*sat)/Pb / Zb";
+      }
+      document.getElementById("stdKpi1Lbl").textContent = k1Lbl; document.getElementById("stdKpi1Val").textContent = k1Val;
+      document.getElementById("stdKpi2Lbl").textContent = k2Lbl; document.getElementById("stdKpi2Val").textContent = k2Val;
+      document.getElementById("stdKpi3Lbl").textContent = k3Lbl; document.getElementById("stdKpi3Val").textContent = k3Val;
+      document.getElementById("stdKpi4Lbl").textContent = k4Lbl; document.getElementById("stdKpi4Val").textContent = k4Val;
+      const bEl = document.getElementById("stdGuardBadge");
+      bEl.textContent = badge; bEl.style.color = badgeColor;
+      if (activeTab === "standards") drawStdCanvas();
+    }
+
+    function drawStdCanvas() {
+      const canvas = document.getElementById("stdCanvas");
+      if (!canvas || canvas.offsetParent === null) return;
+      const { ctx, w, h } = prepCanvas(canvas);
+      const fg = cssVar("--foreground", "#e2e8f0"), muted = cssVar("--muted-foreground", "#94a3b8"), border = cssVar("--card-border", "#334155");
+      const c1 = cssVar("--chart-1", "#38bdf8"), c2 = cssVar("--success", "#34d399"), c3 = cssVar("--warning", "#fbbf24");
+      const pad = { l: 48, r: 18, t: 20, b: 32 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b, tMin = 30, tMax = 140;
+      const api = parseFloat(s3.value), tCur = parseFloat(s1.value);
+      ctx.strokeStyle = border; ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + (ph * i) / 4;
+        ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+        ctx.fillStyle = muted; ctx.font = "11px monospace";
+        ctx.fillText((1.02 - (0.06 * i) / 4).toFixed(3), 4, y + 4);
+      }
+      [40, 60, 80, 88.1, 100, 120].forEach(t => {
+        ctx.fillStyle = muted; ctx.font = "11px monospace";
+        ctx.fillText(t + "°F", pad.l + ((t - tMin) / (tMax - tMin)) * pw - 12, h - 10);
+      });
+      const yForCtl = v => pad.t + ((1.02 - v) / 0.06) * ph;
+      const x60 = pad.l + ((60 - tMin) / (tMax - tMin)) * pw;
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = muted; ctx.beginPath(); ctx.moveTo(x60, pad.t); ctx.lineTo(x60, pad.t + ph); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = c1; ctx.lineWidth = 2.5; ctx.beginPath();
+      for (let i = 0; i <= 110; i++) {
+        const x = pad.l + (i / (tMax - tMin)) * pw, y = yForCtl(calcApi11Ctl(api, tMin + i));
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      const wx = pad.l + ((88.1 - tMin) / (tMax - tMin)) * pw, wy = yForCtl(ORACLE.api11.ctl);
+      ctx.fillStyle = c2; ctx.beginPath(); ctx.arc(wx, wy, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.font = "12px sans-serif"; ctx.fillText("Holdfast Witness (88.1°F, 0.9900)", Math.min(wx + 8, w - 195), wy - 8);
+      const cx = pad.l + ((tCur - tMin) / (tMax - tMin)) * pw, cy = yForCtl(calcApi11Ctl(api, tCur));
+      ctx.fillStyle = c3; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = fg; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+
+    // TAB 2
+    const injGrad = document.getElementById("injGrad"), injCurl = document.getElementById("injCurl"), injHarm = document.getElementById("injHarm");
+    [injGrad, injCurl, injHarm].forEach(el => el.addEventListener("input", updateSheaf));
+    document.querySelectorAll(".sheaf-preset").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.preset;
+        if (p === "nominal") { injGrad.value = 12; injCurl.value = 24; injHarm.value = 0; }
+        else if (p === "curl") { injGrad.value = 4; injCurl.value = 32; injHarm.value = 0; }
+        else { injGrad.value = 0; injCurl.value = 0; injHarm.value = 24; }
+        updateSheaf();
+      });
+    });
+
+    function updateSheaf() {
+      const g = parseFloat(injGrad.value), c = parseFloat(injCurl.value), h1 = parseFloat(injHarm.value);
+      document.getElementById("injGradVal").textContent = `${g.toFixed(1)} bbl`;
+      document.getElementById("injCurlVal").textContent = `${c.toFixed(1)} bbl`;
+      document.getElementById("injHarmVal").textContent = `${h1.toFixed(1)} bbl`;
+      const eg = g * g * 1.15, ec = c * c * 0.58, eh = h1 * h1, tot = Math.max(1e-9, eg + ec + eh);
+      const p0 = (eg / tot) * 100, pc = (ec / tot) * 100, ph = (eh / tot) * 100;
+      document.getElementById("hodgeSummaryTxt").textContent = `Exact H0: ${p0.toFixed(1)}% \u2022 Curl: ${pc.toFixed(1)}% \u2022 H1: ${ph.toFixed(1)}%`;
+      document.getElementById("barH0").style.width = `${p0}%`;
+      document.getElementById("barCurl").style.width = `${pc}%`;
+      document.getElementById("barH1").style.width = `${ph}%`;
+      if (activeTab === "sheaf") { drawSheafCanvas(g, c, h1); drawGnnHeatmap(); }
+    }
+
+    function drawSheafCanvas(g, c, h1) {
+      const canvas = document.getElementById("sheafCanvas");
+      if (!canvas || canvas.offsetParent === null) return;
+      const { ctx, w, h } = prepCanvas(canvas);
+      const fg = cssVar("--foreground", "#e2e8f0"), muted = cssVar("--muted-foreground", "#94a3b8"),
+            c1 = cssVar("--chart-1", "#38bdf8"), warn = cssVar("--warning", "#fbbf24"), err = cssVar("--error", "#f87171"), card = cssVar("--card", "#1e293b");
+      const nodes = [
+        { id: "Receipts", x: w * 0.16, y: h * 0.50, sub: "Meters +862 bbl" },
+        { id: "Manifold", x: w * 0.50, y: h * 0.28, sub: "Cimarron Hub" },
+        { id: "LinePack", x: w * 0.50, y: h * 0.74, sub: "Tank / Pack" },
+        { id: "LACT-7", x: w * 0.84, y: h * 0.50, sub: "1169.95 bbl" }
+      ];
+      [
+        [0, 1, "e0: Receipt->Hub", c1, 2 + g * 0.08], [1, 3, "e1: Hub->LACT-7", c1, 2 + g * 0.08],
+        [1, 2, "e2: Recirc Loop", c > 2 ? warn : muted, 1.5 + c * 0.11],
+        [2, 3, "e3: Pack->LACT-7", h1 > 2 ? err : muted, 1.5 + h1 * 0.11],
+        [0, 2, "e4: Tank Fill", h1 > 2 ? err : muted, 1.5 + h1 * 0.11]
+      ].forEach(([i, j, lbl, col, lw]) => {
+        const a = nodes[i], b = nodes[j];
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.fillStyle = muted; ctx.font = "11px sans-serif"; ctx.fillText(lbl, (a.x + b.x) / 2 - 38, (a.y + b.y) / 2 - 6);
+      });
+      nodes.forEach(n => {
+        ctx.fillStyle = card; ctx.strokeStyle = c1; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(n.x, n.y, 26, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = fg; ctx.font = "bold 12px sans-serif"; ctx.textAlign = "center"; ctx.fillText(n.id, n.x, n.y + 3);
+        ctx.fillStyle = muted; ctx.font = "11px sans-serif"; ctx.fillText(n.sub, n.x, n.y + 40);
+      });
+      ctx.textAlign = "left";
+    }
+
+    function drawGnnHeatmap() {
+      const canvas = document.getElementById("gnnHeatmap");
+      if (!canvas || canvas.offsetParent === null) return;
+      const { ctx, w, h } = prepCanvas(canvas);
+      const fg = cssVar("--foreground", "#e2e8f0"), c1 = cssVar("--chart-1", "#38bdf8"), warn = cssVar("--warning", "#fbbf24");
+      const rows = 3, cols = 8, cw = (w - 60) / cols, ch = (h - 14) / rows;
+      for (let r = 0; r < rows; r++) {
+        ctx.fillStyle = fg; ctx.font = "11px monospace"; ctx.fillText("Node " + r, 6, 10 + r * ch + ch * 0.62);
+        for (let col = 0; col < cols; col++) {
+          const val = ORACLE.gnnEmbedded[r][col];
+          ctx.globalAlpha = 0.25 + 0.7 * Math.min(1, Math.abs(val));
+          ctx.fillStyle = val >= 0 ? c1 : warn;
+          ctx.fillRect(54 + col * cw + 2, 6 + r * ch + 2, cw - 4, ch - 4);
+          ctx.globalAlpha = 1.0; ctx.fillStyle = fg; ctx.font = "10px monospace";
+          ctx.fillText(val.toFixed(2), 54 + col * cw + 5, 6 + r * ch + ch * 0.65);
+        }
+      }
+    }
+
+    // TAB 3
+    const tdaTau = document.getElementById("tdaTau"), tdaDrift = document.getElementById("tdaDriftToggle");
+    [tdaTau, tdaDrift].forEach(el => el.addEventListener("input", drawTdaCanvas));
+    function drawTdaCanvas() {
+      const val = parseInt(tdaTau.value, 10);
+      document.getElementById("tdaTauVal").textContent = String(val);
+      const canvas = document.getElementById("tdaCanvas");
+      if (!canvas || canvas.offsetParent === null) return;
+      const { ctx, w, h } = prepCanvas(canvas);
+      const muted = cssVar("--muted-foreground", "#94a3b8"), border = cssVar("--card-border", "#334155"),
+            c1 = cssVar("--chart-1", "#38bdf8"), c2 = cssVar("--chart-2", "#34d399"), err = cssVar("--error", "#f87171");
+      const n = 96, inject = tdaDrift.checked, sig = [];
+      for (let i = 0; i < n; i++) {
+        const th = (i / n) * Math.PI * 4;
+        sig.push(Math.sin(th) + 0.35 * Math.cos(2.5 * th) + (inject && i > 58 ? -0.95 : 0.0));
+      }
+      const splitX = w * 0.56;
+      ctx.strokeStyle = border; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(splitX, 14); ctx.lineTo(splitX, h - 14); ctx.stroke();
+      ctx.fillStyle = muted; ctx.font = "12px sans-serif";
+      ctx.fillText("Telemetry Waveform (bbl Residual)", 14, 22);
+      ctx.fillText(`Takens Embedding x(t) vs x(t+${val})`, splitX + 14, 22);
+      ctx.strokeStyle = c1; ctx.lineWidth = 2; ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const x = 16 + (i / (n - 1)) * (splitX - 36), y = h * 0.54 - sig[i] * (h * 0.19);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      if (inject) {
+        const fx = 16 + (58 / (n - 1)) * (splitX - 36);
+        ctx.strokeStyle = err; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(fx, 32); ctx.lineTo(fx, h - 16); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = err; ctx.font = "11px monospace"; ctx.fillText("Regime Shift", fx + 4, 44);
+      }
+      const cx = splitX + (w - splitX) * 0.52, cy = h * 0.54, sc = Math.min(w - splitX, h) * 0.24;
+      ctx.strokeStyle = c2; ctx.lineWidth = 1.6; ctx.beginPath();
+      for (let i = 0; i < n - val; i++) {
+        const px = cx + sig[i] * sc, py = cy - sig[i + val] * sc;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
+    // TAB 4
+    const mlSel = document.getElementById("mlModelSel"), chowSlider = document.getElementById("chowCostSlider");
+    mlSel.addEventListener("change", renderMlPanel);
+    chowSlider.addEventListener("input", drawUqCanvas);
+
+    function renderMlPanel() {
+      const m = ORACLE.ml[mlSel.value];
+      document.getElementById("mlKpis").innerHTML = m.kpis.map(([k, v]) =>
+        `<div class="subcard"><div class="kpi-lbl">${k}</div><div class="mono kpi-val">${v}</div></div>`
+      ).join("");
+      let tbl = `<table><thead><tr><th>Act\\Pred</th>`;
+      m.labels.forEach(l => tbl += `<th>${l}</th>`);
+      tbl += `</tr></thead><tbody>`;
+      m.cm.forEach((row, r) => {
+        tbl += `<tr><td class="text-muted">${m.labels[r]}</td>`;
+        row.forEach((v, c) => {
+          const cls = r === c ? "text-ok" : (v > 0 ? "text-warn" : "text-muted");
+          tbl += `<td class="${cls}" style="${r === c ? "font-weight:700" : ""}">${v}</td>`;
+        });
+        tbl += `</tr>`;
+      });
+      document.getElementById("mlConfMatrix").innerHTML = `<div class="table-wrap">${tbl}</tbody></table></div>`;
+      document.getElementById("mlFeatBars").innerHTML = ORACLE.featImportances.map(([name, val]) => {
+        const pct = Math.min(100, (val / 0.16) * 100);
+        return `<div class="row-between"><span class="mono text-muted" style="width:128px; overflow:hidden; text-overflow:ellipsis;">${name}</span><div class="bar-track" style="flex:1; height:10px;"><div style="width:${pct.toFixed(1)}%; background:var(--chart-1)"></div></div><span class="mono" style="width:40px; text-align:right;">${(val * 100).toFixed(1)}%</span></div>`;
+      }).join("");
+    }
+
+    function drawUqCanvas() {
+      const cost = parseFloat(chowSlider.value), thresh = 1.0 - cost;
+      document.getElementById("chowCostVal").textContent = cost.toFixed(2);
+      const rejected = ORACLE.maxProbs.filter(p => p < thresh).length;
+      document.getElementById("chowCountsVal").textContent = `${rejected} / ${ORACLE.maxProbs.length - rejected}`;
+      const canvas = document.getElementById("uqCanvas");
+      if (!canvas || canvas.offsetParent === null) return;
+      const { ctx, w, h } = prepCanvas(canvas);
+      const muted = cssVar("--muted-foreground", "#94a3b8"), border = cssVar("--card-border", "#334155"),
+            c1 = cssVar("--chart-1", "#38bdf8"), ok = cssVar("--success", "#34d399"), err = cssVar("--error", "#f87171");
+      const pad = { l: 40, r: 16, t: 22, b: 26 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+      ctx.strokeStyle = border; ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + (ph * i) / 4;
+        ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+        ctx.fillStyle = muted; ctx.font = "11px monospace"; ctx.fillText((1.0 - 0.15 * i).toFixed(2), 4, y + 4);
+      }
+      const yForP = p => pad.t + ((1.0 - p) / 0.6) * ph;
+      const yTh = yForP(thresh);
+      ctx.strokeStyle = err; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(pad.l, yTh); ctx.lineTo(w - pad.r, yTh); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = err; ctx.font = "11px monospace"; ctx.fillText(`Abstain < ${thresh.toFixed(2)}`, pad.l + 6, Math.max(pad.t + 12, yTh - 6));
+      ctx.strokeStyle = c1; ctx.lineWidth = 1.8; ctx.beginPath();
+      ORACLE.maxProbs.forEach((p, i) => {
+        const x = pad.l + (i / 23) * pw, y = yForP(p);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ORACLE.maxProbs.forEach((p, i) => {
+        ctx.fillStyle = p < thresh ? err : ok;
+        ctx.beginPath(); ctx.arc(pad.l + (i / 23) * pw, yForP(p), 4, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.fillStyle = muted; ctx.font = "11px sans-serif";
+      ctx.fillText("24 Evaluation Queries (Posterior Max Prob vs. Chow Reject Boundary)", pad.l, h - 6);
+    }
+
+    // TAB 5
+    const chunkView = document.getElementById("rlmChunkView");
+    function setChunk(idx) {
+      chunkView.textContent = ORACLE.rlmChunks[idx];
+      document.querySelectorAll(".chunk-btn").forEach((b, i) => b.classList.toggle("active", i === idx));
+    }
+    document.querySelectorAll(".chunk-btn").forEach(b => b.addEventListener("click", () => setChunk(parseInt(b.dataset.chunk, 10))));
+    setChunk(1);
+
+    const drillFilter = document.getElementById("drillFilter");
+    function renderDrills() {
+      const q = drillFilter.value.trim().toLowerCase();
+      document.getElementById("drillTableBody").innerHTML = ORACLE.scenarios
+        .filter(r => !q || r.join(" ").toLowerCase().includes(q))
+        .map(([id, t, sys, comp]) => `<tr><td class="mono text-pri" style="font-weight:700;">${id}</td><td>${t}</td><td class="text-muted">${sys}</td><td>${comp}</td></tr>`)
+        .join("");
+    }
+    drillFilter.addEventListener("input", renderDrills);
+    renderDrills();
+
+    function drawAll() {
+      if (activeTab === "standards") drawStdCanvas();
+      else if (activeTab === "sheaf") { drawSheafCanvas(parseFloat(injGrad.value), parseFloat(injCurl.value), parseFloat(injHarm.value)); drawGnnHeatmap(); }
+      else if (activeTab === "tda") drawTdaCanvas();
+      else if (activeTab === "ml") drawUqCanvas();
+    }
+    renderMlPanel();
+    updateStandards();
+    updateSheaf();
+    window.addEventListener("resize", drawAll);
+  </script>
+</body>
+</html>

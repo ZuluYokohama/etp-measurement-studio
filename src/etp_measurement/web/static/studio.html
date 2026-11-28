@@ -44,6 +44,9 @@
     <button data-tab="drills">12 ETP Incident Drills</button>
     <button data-tab="excel">SOX Close &amp; Excel</button>
     <button data-tab="corpus">Track B Corpus &amp; Scorecard</button>
+    <button data-tab="analytics">Analytics (Kernel / Sheaf / TDA)</button>
+    <button data-tab="ml">Predictive Maint. &amp; UQ</button>
+    <button data-tab="rlm">RLM Long-Context Audit</button>
   </nav>
   <main>
     <section id="overview" class="tab active">
@@ -97,22 +100,69 @@
             <label>Standard Operator</label>
             <select id="stdKind">
               <option value="api11_1">API MPMS 11.1 (Crude/Refined CTPL)</option>
+              <option value="proving">API MPMS 12.2 / 4.8 Meter Proving</option>
               <option value="ngl_11_2">API MPMS 11.2.2 / 11.2.4 NGL</option>
               <option value="tank_gauging">API Ch. 3 / 12.1 Tank CTSh</option>
               <option value="gas_aga">AGA 3/7/8 + GPA 2172 Gas</option>
             </select>
-            <label>Observed Temperature (&deg;F)</label>
-            <input id="stdTemp" type="number" step="0.1" value="88.1" />
-            <label>Observed Pressure (psig)</label>
-            <input id="stdPress" type="number" step="0.1" value="120.0" />
+            <div data-std-panel="api11_1">
+              <label>Commodity Group</label>
+              <select id="apiCommodity">
+                <option value="crude_oil">crude_oil</option>
+                <option value="gasoline">gasoline</option>
+                <option value="jet_fuel">jet_fuel</option>
+                <option value="fuel_oil">fuel_oil</option>
+              </select>
+              <label>Density Mode</label>
+              <select id="apiDensMode">
+                <option value="api_60">api_60</option>
+                <option value="density_60_kg_m3">density_60_kg_m3</option>
+              </select>
+            </div>
+            <div data-std-panel="proving" style="display:none">
+              <label>Prover Base Volume (bbl)</label>
+              <input id="provBpv" type="number" step="0.0001" value="12.5" />
+              <label>Pipe Diameter (in)</label>
+              <input id="provDiam" type="number" step="0.01" value="16.0" />
+              <label>Wall Thickness (in)</label>
+              <input id="provWall" type="number" step="0.01" value="0.5" />
+              <label>Run IVs (comma-separated bbl)</label>
+              <input id="provRuns" value="12.4095,12.4110,12.4088,12.4102,12.4090" />
+            </div>
+            <div data-std-panel="tank_gauging" style="display:none">
+              <label>Ambient Temperature (&deg;F)</label>
+              <input id="tankAmbTemp" type="number" step="0.1" value="68.0" />
+              <label>Free Water Gauge (ft)</label>
+              <input id="tankFreeWater" type="number" step="0.01" value="0.2" />
+              <label>Floating Roof Weight (lb)</label>
+              <input id="tankRoofWeight" type="number" step="100" value="40000" />
+            </div>
+            <div data-std-panel="gas_aga" style="display:none">
+              <label>AGA 3 Orifice Constant C'</label>
+              <input id="gasCPrime" type="number" step="0.1" value="120.0" />
+              <label>Turbine/USM Actual Volume (acf)</label>
+              <input id="gasVfAcf" type="number" step="1" value="40000" />
+              <label>Flowing Compressibility Zf</label>
+              <input id="gasZf" type="number" step="0.001" value="0.91" />
+            </div>
           </div>
           <div>
-            <label>API 60 / Density / RD (or hw_in_h2o for AGA)</label>
+            <label id="lblTemp">Observed Temperature (&deg;F)</label>
+            <input id="stdTemp" type="number" step="0.1" value="88.1" />
+            <label id="lblPress">Observed Pressure (psig)</label>
+            <input id="stdPress" type="number" step="0.1" value="120.0" />
+            <label id="lblDens">API 60 / Density / RD (or hw_in_h2o for AGA)</label>
             <input id="stdDens" type="number" step="0.0001" value="38.2" />
-            <label>Indicated Volume (bbl) / Gauge (ft) / pf_psia</label>
+            <label id="lblVol">Indicated Volume (bbl) / Gauge (ft) / pf_psia</label>
             <input id="stdVol" type="number" step="0.01" value="1188.2" />
-            <label>NGL Vapor Pressure Pe (psig) / Meter Factor</label>
-            <input id="stdExtra" type="number" step="0.01" value="165.0" />
+            <div id="stdExtraWrap">
+              <label id="lblExtra">Meter Factor / NGL Vapor Pressure Pe (psig) / Prior MF</label>
+              <input id="stdExtra" type="number" step="0.0001" value="1.0" />
+            </div>
+            <div id="stdExtra2Wrap" style="display:none">
+              <label id="lblExtra2">Meter Factor (NGL) / BS&amp;W (%)</label>
+              <input id="stdExtra2" type="number" step="0.0001" value="1.0" />
+            </div>
             <button class="primary" onclick="runStandardsCalc()">Run Verified Operator</button>
           </div>
         </div>
@@ -155,8 +205,8 @@
 
     <section id="excel" class="tab">
       <div class="card">
-        <h3>SOX Close &amp; PivotTable-Ready Excel Export</h3>
-        <p>Exports a 6-tab <code>.xlsx</code> workbook (<code>Balance_Summary</code> with live <code>SUMIFS</code> formulas, <code>Ticket_Ledger</code>, <code>Exception_Queue</code>, <code>SCADA_vs_Ticket_Recon</code>, <code>Prover_MF_History</code>, and <code>SOX_Audit_Seal</code>).</p>
+        <h3>SOX Close, 6-Sheet Excel &amp; Evaluated CSV Export</h3>
+        <p>Exports a 6-tab <code>.xlsx</code> workbook (<code>Balance_Summary</code> with live <code>SUMIFS</code> formulas, PivotTable-ready <code>Ticket_Ledger</code>, <code>Exception_Queue</code>, <code>SCADA_vs_Ticket_Recon</code>, <code>Prover_MF_History</code>, and <code>SOX_Audit_Seal</code>) alongside evaluated <code>.csv</code> exports.</p>
         <button class="primary" onclick="exportWorkbook()">Generate &amp; Download .xlsx Workbook</button>
         <pre id="excelOut"></pre>
       </div>
@@ -165,7 +215,82 @@
     <section id="corpus" class="tab">
       <div class="card">
         <h3>Track B Verified Model Training Corpus</h3>
+        <button class="primary" onclick="synthesizeCorpus()">Synthesize Corpus to Disk</button>
         <pre id="corpusOut">Loading /api/corpus/preview...</pre>
+      </div>
+    </section>
+
+    <section id="analytics" class="tab">
+      <div class="card">
+        <h3>Multi-Modal Kernel, Sheaf/Hodge GNN &amp; Zigzag TDA Analytics</h3>
+        <div class="grid">
+          <div>
+            <label>Analytics Mode</label>
+            <select id="anlMode">
+              <option value="kernel">Telemetry Kernel (Scale / RN / HVG / Haar / Koopman)</option>
+              <option value="sheaf">Network Sheaf / 1-Hodge / Ollivier-Ricci / GNN</option>
+              <option value="tda">Persistent &amp; Zigzag TDA (kNN-VR)</option>
+            </select>
+            <label>Unit Symbol (Kernel Mode)</label>
+            <select id="anlUnit">
+              <option value="BBL">BBL</option>
+              <option value="MCF">MCF</option>
+              <option value="PSIA">PSIA</option>
+              <option value="KG_M3">KG_M3</option>
+            </select>
+            <label>Sample Count (for synthetic telemetry)</label>
+            <input id="anlSamples" type="number" min="16" max="512" value="128" />
+          </div>
+          <div>
+            <label>Custom JSON Payload (optional override; leave blank for deterministic preset)</label>
+            <textarea id="anlJson" rows="6" placeholder='{"timestamps": [...], "values": [...], "unit_symbol": "BBL"}'></textarea>
+            <button class="primary" onclick="runAnalytics()">Run R2 Analytics</button>
+          </div>
+        </div>
+        <pre id="anlOut"></pre>
+      </div>
+    </section>
+
+    <section id="ml" class="tab">
+      <div class="card">
+        <h3>Predictive Maintenance, L&amp;G Attribution &amp; Bayesian UQ</h3>
+        <div class="grid">
+          <div>
+            <label>Random Seed</label>
+            <input id="mlSeed" type="number" step="1" value="42" />
+            <label>Sample Count (&ge; 40)</label>
+            <input id="mlSamples" type="number" step="10" min="40" value="400" />
+          </div>
+          <div>
+            <label>Imbalance Ratio ([0.02, 0.50])</label>
+            <input id="mlImb" type="number" step="0.01" min="0.02" max="0.50" value="0.12" />
+            <label><input id="mlIncludeUq" type="checkbox" style="width:auto;margin-right:6px" checked />Include Bayesian UQ, GP Drift &amp; Margin Bounds</label>
+            <button class="primary" onclick="runMlTrainEval()">Train &amp; Evaluate Models</button>
+          </div>
+        </div>
+        <pre id="mlOut"></pre>
+      </div>
+    </section>
+
+    <section id="rlm" class="tab">
+      <div class="card">
+        <h3>RLM Long-Context External-REPL Investigator</h3>
+        <div class="grid">
+          <div>
+            <label>Audit Query</label>
+            <input id="rlmQuery" value="Find dead-channel (-999.25 / DEAD_CHANNEL_NEEDLE) and stuck pressure (42.0) anomalies." />
+            <label>Max Iterations</label>
+            <input id="rlmMaxIter" type="number" min="1" max="16" value="8" />
+            <label>Max Recursive Sub-Calls</label>
+            <input id="rlmMaxSub" type="number" min="0" max="64" value="24" />
+            <button class="primary" onclick="runRlmInvestigate()">Run RLM Probe</button>
+          </div>
+          <div>
+            <label>External Context Log (offloaded into sandboxed REPL)</label>
+            <textarea id="rlmContext" rows="8"></textarea>
+          </div>
+        </div>
+        <pre id="rlmOut"></pre>
       </div>
     </section>
   </main>
@@ -179,59 +304,160 @@
       });
     });
 
+    async function fetchJson(url, opts) {
+      const r = await fetch(url, opts);
+      const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+      if (!r.ok) {
+        throw new Error(data.error || `HTTP ${r.status}`);
+      }
+      return data;
+    }
+
+    function reqFinite(id, label) {
+      const raw = document.getElementById(id).value;
+      const val = Number(raw);
+      if (raw.trim() === "" || !Number.isFinite(val)) {
+        throw new Error(`${label} must be a finite number`);
+      }
+      return val;
+    }
+
+    function updateStandardFieldset() {
+      const kind = document.getElementById("stdKind").value;
+      document.querySelectorAll("[data-std-panel]").forEach((el) => {
+        el.style.display = el.dataset.stdPanel === kind ? "block" : "none";
+      });
+      const extraWrap = document.getElementById("stdExtraWrap");
+      extraWrap.style.display = kind === "tank_gauging" ? "none" : "block";
+      const extra2Wrap = document.getElementById("stdExtra2Wrap");
+      extra2Wrap.style.display = (kind === "ngl_11_2" || kind === "api11_1") ? "block" : "none";
+      if (kind === "api11_1") {
+        document.getElementById("lblTemp").textContent = "Observed Temperature (°F)";
+        document.getElementById("lblPress").textContent = "Observed Pressure (psig)";
+        document.getElementById("lblDens").textContent = "API 60 or Density (kg/m^3)";
+        document.getElementById("lblVol").textContent = "Indicated Volume (bbl)";
+        document.getElementById("lblExtra").textContent = "Meter Factor";
+        document.getElementById("lblExtra2").textContent = "BS&W (%)";
+        document.getElementById("stdExtra").value = "1.0";
+        document.getElementById("stdExtra2").value = "0.0";
+      } else if (kind === "proving") {
+        document.getElementById("lblTemp").textContent = "Prover / Meter Temp (°F)";
+        document.getElementById("lblPress").textContent = "Prover / Meter Pressure (psig)";
+        document.getElementById("lblDens").textContent = "API 60 Gravity";
+        document.getElementById("lblVol").textContent = "Meter Pressure (psig)";
+        document.getElementById("lblExtra").textContent = "Prior Meter Factor";
+        document.getElementById("stdTemp").value = "82.0";
+        document.getElementById("stdPress").value = "48.0";
+        document.getElementById("stdDens").value = "38.0";
+        document.getElementById("stdVol").value = "48.0";
+        document.getElementById("stdExtra").value = "1.0004";
+      } else if (kind === "ngl_11_2") {
+        document.getElementById("lblTemp").textContent = "Observed Temperature (°F)";
+        document.getElementById("lblPress").textContent = "Operating Pressure (psig)";
+        document.getElementById("lblDens").textContent = "Relative Density (60/60)";
+        document.getElementById("lblVol").textContent = "Indicated Volume (bbl)";
+        document.getElementById("lblExtra").textContent = "Equilibrium Vapor Pressure Pe (psig)";
+        document.getElementById("lblExtra2").textContent = "Meter Factor";
+        document.getElementById("stdTemp").value = "78.4";
+        document.getElementById("stdPress").value = "420.0";
+        document.getElementById("stdDens").value = "0.5072";
+        document.getElementById("stdVol").value = "10000.0";
+        document.getElementById("stdExtra").value = "165.0";
+        document.getElementById("stdExtra2").value = "1.0012";
+      } else if (kind === "tank_gauging") {
+        document.getElementById("lblTemp").textContent = "Liquid Temperature (°F)";
+        document.getElementById("lblPress").textContent = "BS&W (%)";
+        document.getElementById("lblDens").textContent = "API 60 Gravity";
+        document.getElementById("lblVol").textContent = "Innage Gauge (ft)";
+        document.getElementById("stdTemp").value = "78.0";
+        document.getElementById("stdPress").value = "0.25";
+        document.getElementById("stdDens").value = "36.5";
+        document.getElementById("stdVol").value = "12.0";
+      } else if (kind === "gas_aga") {
+        document.getElementById("lblTemp").textContent = "Flowing Temperature (°F)";
+        document.getElementById("lblPress").textContent = "Base Pressure pb (psia)";
+        document.getElementById("lblDens").textContent = "Differential Pressure hw (in H2O)";
+        document.getElementById("lblVol").textContent = "Flowing Pressure pf (psia)";
+        document.getElementById("lblExtra").textContent = "Base Compressibility Zb";
+        document.getElementById("stdTemp").value = "74.0";
+        document.getElementById("stdPress").value = "14.73";
+        document.getElementById("stdDens").value = "42.0";
+        document.getElementById("stdVol").value = "810.0";
+        document.getElementById("stdExtra").value = "1.0";
+      }
+    }
+    document.getElementById("stdKind").addEventListener("change", updateStandardFieldset);
+
     async function refreshOverview() {
-      const [h, s, c, p] = await Promise.all([
-        fetch("/api/health").then((r) => r.json()),
-        fetch("/api/scorecard").then((r) => r.json()),
-        fetch("/api/balance/config").then((r) => r.json()),
-        fetch("/api/corpus/preview").then((r) => r.json()),
-      ]);
-      document.getElementById("parityBadge").textContent = h.parity.passed ? "HOLDFAST + API 11.1 PARITY PASS" : "PARITY CHECK";
-      document.getElementById("healthOut").textContent = JSON.stringify(h, null, 2);
-      document.getElementById("scoreOut").textContent = JSON.stringify(s, null, 2);
-      document.getElementById("balanceOut").textContent = JSON.stringify(c, null, 2);
-      document.getElementById("corpusOut").textContent = JSON.stringify(p, null, 2);
+      try {
+        const [h, s, c, p] = await Promise.all([
+          fetchJson("/api/health"),
+          fetchJson("/api/scorecard"),
+          fetchJson("/api/balance/config"),
+          fetchJson("/api/corpus/preview"),
+        ]);
+        document.getElementById("parityBadge").textContent = h.parity.passed ? "HOLDFAST + API 11.1 PARITY PASS" : "PARITY CHECK";
+        document.getElementById("healthOut").textContent = JSON.stringify(h, null, 2);
+        document.getElementById("scoreOut").textContent = JSON.stringify(s, null, 2);
+        document.getElementById("balanceOut").textContent = JSON.stringify(c, null, 2);
+        document.getElementById("corpusOut").textContent = JSON.stringify(p, null, 2);
+      } catch (err) {
+        document.getElementById("healthOut").textContent = `Error loading overview: ${err.message}`;
+      }
     }
 
     async function loadScenarios() {
-      const data = await fetch("/api/scenarios").then((r) => r.json());
-      const sel = document.getElementById("drillSelect");
-      sel.innerHTML = "";
-      data.scenarios.forEach((sc) => {
-        const opt = document.createElement("option");
-        opt.value = sc.case_id;
-        opt.textContent = `${sc.case_id} — ${sc.title} (${sc.system})`;
-        sel.appendChild(opt);
-      });
-      await loadDrill();
+      try {
+        const data = await fetchJson("/api/scenarios");
+        const sel = document.getElementById("drillSelect");
+        sel.innerHTML = "";
+        data.scenarios.forEach((sc) => {
+          const opt = document.createElement("option");
+          opt.value = sc.case_id;
+          opt.textContent = `${sc.case_id} — ${sc.title} (${sc.system})`;
+          sel.appendChild(opt);
+        });
+        await loadDrill();
+      } catch (err) {
+        document.getElementById("drillPrompt").textContent = `Error: ${err.message}`;
+      }
     }
 
     async function loadDrill() {
       const cid = document.getElementById("drillSelect").value;
-      const sc = await fetch(`/api/scenarios/${cid}`).then((r) => r.json());
-      document.getElementById("drillPrompt").textContent = JSON.stringify(sc, null, 2);
-      document.getElementById("metricHint").textContent = sc.expected_metric_name;
+      try {
+        const sc = await fetchJson(`/api/scenarios/${cid}`);
+        document.getElementById("drillPrompt").textContent = JSON.stringify(sc, null, 2);
+        document.getElementById("metricHint").textContent = sc.expected_metric_name;
+      } catch (err) {
+        document.getElementById("drillPrompt").textContent = `Error: ${err.message}`;
+      }
     }
 
     async function submitDrill() {
       const cid = document.getElementById("drillSelect").value;
-      const body = {
-        root_cause: document.getElementById("subRoot").value,
-        corrective_action: document.getElementById("subAct").value,
-        stakeholder_brief: document.getElementById("subBrief").value,
-        quantitative_value: parseFloat(document.getElementById("subVal").value),
-        operator_id: document.getElementById("subOp").value,
-        approver_id: document.getElementById("subApp").value,
-        reason_code: document.getElementById("subCode").value,
-        justification: document.getElementById("subJust").value,
-      };
-      const res = await fetch(`/api/scenarios/${cid}/grade`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }).then((r) => r.json());
-      document.getElementById("gradeOut").textContent = JSON.stringify(res, null, 2);
-      document.getElementById("scoreOut").textContent = JSON.stringify(res.scorecard, null, 2);
+      try {
+        const quantVal = reqFinite("subVal", "Quantitative Value");
+        const body = {
+          root_cause: document.getElementById("subRoot").value,
+          corrective_action: document.getElementById("subAct").value,
+          stakeholder_brief: document.getElementById("subBrief").value,
+          quantitative_value: quantVal,
+          operator_id: document.getElementById("subOp").value,
+          approver_id: document.getElementById("subApp").value,
+          reason_code: document.getElementById("subCode").value,
+          justification: document.getElementById("subJust").value,
+        };
+        const res = await fetchJson(`/api/scenarios/${cid}/grade`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        document.getElementById("gradeOut").textContent = JSON.stringify(res, null, 2);
+        document.getElementById("scoreOut").textContent = JSON.stringify(res.scorecard, null, 2);
+      } catch (err) {
+        document.getElementById("gradeOut").textContent = `Submission error: ${err.message}`;
+      }
     }
 
     async function updateBalanceRole() {
@@ -242,44 +468,233 @@
         actor: document.getElementById("cfgActor").value,
         reason_code: document.getElementById("cfgReason").value,
       };
-      const res = await fetch("/api/balance/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }).then((r) => r.json());
-      document.getElementById("balanceOut").textContent = JSON.stringify(res, null, 2);
+      try {
+        const res = await fetchJson("/api/balance/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        document.getElementById("balanceOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("balanceOut").textContent = `Config update error: ${err.message}`;
+      }
     }
 
     async function runStandardsCalc() {
       const kind = document.getElementById("stdKind").value;
-      const t = parseFloat(document.getElementById("stdTemp").value);
-      const p = parseFloat(document.getElementById("stdPress").value);
-      const d = parseFloat(document.getElementById("stdDens").value);
-      const v = parseFloat(document.getElementById("stdVol").value);
-      const ex = parseFloat(document.getElementById("stdExtra").value);
-      let payload = { standard: kind, temp_f: t, pressure_psig: p };
-      if (kind === "api11_1") {
-        payload = { ...payload, density: d, indicated_bbl: v, meter_factor: 1.0 };
-      } else if (kind === "ngl_11_2") {
-        payload = { ...payload, rd_60_60: d, indicated_bbl: v, pe_psig: ex };
-      } else if (kind === "tank_gauging") {
-        payload = { ...payload, api60: d, innage_ft: v, liquid_temp_f: t, roof_weight_lb: 35000.0 };
-      } else if (kind === "gas_aga") {
-        payload = { ...payload, hw_in_h2o: d, pf_psia: v };
+      try {
+        const t = reqFinite("stdTemp", "Temperature");
+        const p = reqFinite("stdPress", "Pressure");
+        const d = reqFinite("stdDens", "Density / API / hw");
+        const v = reqFinite("stdVol", "Volume / Gauge / pf");
+        let payload = { standard: kind, temp_f: t, pressure_psig: p };
+        if (kind === "api11_1") {
+          payload = {
+            ...payload,
+            density: d,
+            density_mode: document.getElementById("apiDensMode").value,
+            commodity_group: document.getElementById("apiCommodity").value,
+            indicated_bbl: v,
+            meter_factor: reqFinite("stdExtra", "Meter Factor"),
+            bsw_pct: reqFinite("stdExtra2", "BS&W %"),
+          };
+        } else if (kind === "proving") {
+          const runIvs = document.getElementById("provRuns").value.split(",").map((s) => Number(s.trim()));
+          if (!runIvs.length || runIvs.some((x) => !Number.isFinite(x))) {
+            throw new Error("Run IVs must be comma-separated finite numbers");
+          }
+          payload = {
+            standard: kind,
+            bpv_bbl: reqFinite("provBpv", "Prover BPV"),
+            diameter_in: reqFinite("provDiam", "Prover Diameter"),
+            wall_in: reqFinite("provWall", "Wall Thickness"),
+            run_ivs: runIvs,
+            prover_temp_f: t,
+            prover_p_psig: p,
+            meter_temp_f: t,
+            meter_p_psig: v,
+            api60: d,
+            prior_mf: reqFinite("stdExtra", "Prior Meter Factor"),
+          };
+        } else if (kind === "ngl_11_2") {
+          payload = {
+            ...payload,
+            rd_60_60: d,
+            indicated_bbl: v,
+            pe_psig: reqFinite("stdExtra", "Pe (psig)"),
+            meter_factor: reqFinite("stdExtra2", "Meter Factor"),
+          };
+        } else if (kind === "tank_gauging") {
+          payload = {
+            ...payload,
+            api60: d,
+            innage_ft: v,
+            liquid_temp_f: t,
+            ambient_temp_f: reqFinite("tankAmbTemp", "Ambient Temperature"),
+            free_water_ft: reqFinite("tankFreeWater", "Free Water Gauge"),
+            bsw_pct: p,
+            roof_weight_lb: reqFinite("tankRoofWeight", "Floating Roof Weight"),
+          };
+        } else if (kind === "gas_aga") {
+          payload = {
+            ...payload,
+            hw_in_h2o: d,
+            pf_psia: v,
+            pb_psia: p,
+            c_prime: reqFinite("gasCPrime", "Orifice Constant C'"),
+            vf_acf: reqFinite("gasVfAcf", "Actual Volume (acf)"),
+            zf: reqFinite("gasZf", "Flowing Compressibility Zf"),
+            zb: reqFinite("stdExtra", "Base Compressibility Zb"),
+          };
+        }
+        const res = await fetchJson("/api/standards/calculate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        document.getElementById("stdOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("stdOut").textContent = `Calculation error: ${err.message}`;
       }
-      const res = await fetch("/api/standards/calculate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).then((r) => r.json());
-      document.getElementById("stdOut").textContent = JSON.stringify(res, null, 2);
     }
 
     async function exportWorkbook() {
-      const meta = await fetch("/api/export/xlsx?mode=path", { method: "POST" }).then((r) => r.json());
-      document.getElementById("excelOut").textContent = JSON.stringify(meta, null, 2);
+      try {
+        const meta = await fetchJson("/api/export/xlsx?mode=path", { method: "POST" });
+        document.getElementById("excelOut").textContent = JSON.stringify(meta, null, 2);
+      } catch (err) {
+        document.getElementById("excelOut").textContent = `Export error: ${err.message}`;
+      }
     }
 
+    async function synthesizeCorpus() {
+      try {
+        const rep = await fetchJson("/api/corpus/synthesize", { method: "POST" });
+        document.getElementById("corpusOut").textContent = JSON.stringify(rep, null, 2);
+      } catch (err) {
+        document.getElementById("corpusOut").textContent = `Corpus synthesis error: ${err.message}`;
+      }
+    }
+
+    function buildDefaultTelemetry(n) {
+      const timestamps = [];
+      const values = [];
+      for (let i = 0; i < n; i += 1) {
+        timestamps.push(i * 60.0);
+        values.push(1000.0 + 12.0 * Math.sin(2.0 * Math.PI * 0.08 * i) + 0.02 * i);
+      }
+      return { timestamps, values };
+    }
+
+    function buildDefaultRlmLog() {
+      const lines = ["scan_id,asset_id,timestamp_utc,volume_bbl,temp_f,pressure_psig,sox_note"];
+      for (let i = 0; i < 60; i += 1) {
+        if (i === 30) {
+          lines.push("00030,MTR-909,2026-11-27T12:00:00Z,-999.25,NULL,55.0,DEAD_CHANNEL_NEEDLE");
+        } else if (i >= 18 && i < 23) {
+          lines.push(`000${i},PT-404,2026-11-27T08:${String(i).padStart(2, "0")}:00Z,510.2,75.4,42.0,STUCK_PRESSURE_SCAN`);
+        } else {
+          lines.push(`${String(i).padStart(5, "0")},MTR-10${(i % 4) + 1},2026-11-27T09:${String(i).padStart(2, "0")}:00Z,${(500 + (i % 9) * 1.5).toFixed(2)},74.8,48.5,OK`);
+        }
+      }
+      return lines.join("\n") + "\n";
+    }
+
+    async function runAnalytics() {
+      try {
+        const mode = document.getElementById("anlMode").value;
+        const customRaw = document.getElementById("anlJson").value.trim();
+        let payload;
+        if (customRaw) {
+          payload = JSON.parse(customRaw);
+          if (!payload.mode) {
+            payload.mode = mode;
+          }
+        } else if (mode === "kernel") {
+          const n = Math.trunc(reqFinite("anlSamples", "Sample Count"));
+          if (n < 4) {
+            throw new Error("Sample Count must be >= 4");
+          }
+          const series = buildDefaultTelemetry(n);
+          payload = {
+            mode: "kernel",
+            unit_symbol: document.getElementById("anlUnit").value,
+            timestamps: series.timestamps,
+            values: series.values,
+          };
+        } else if (mode === "sheaf") {
+          payload = {
+            mode: "sheaf",
+            incidence_b0: [[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 0.0, 1.0]],
+            incidence_b1: [[1.0, 1.0, -1.0]],
+            edge_flows: [1170.0, 1167.2217, -2.7783],
+            node_signals: [1170.0, 0.0, -1170.0],
+          };
+        } else {
+          const cloudA = Array.from({ length: 12 }, (_, i) => [Math.cos(i * 0.5), Math.sin(i * 0.5)]);
+          const cloudB = cloudA.map(([x, y]) => [x * 1.15 + 0.05, y * 1.15]);
+          payload = { mode: "tda", point_clouds: [cloudA, cloudB], k_nn: 3 };
+        }
+        const res = await fetchJson("/api/analytics/kernel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        document.getElementById("anlOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("anlOut").textContent = `Analytics error: ${err.message}`;
+      }
+    }
+
+    async function runMlTrainEval() {
+      try {
+        const seed = Math.trunc(reqFinite("mlSeed", "Random Seed"));
+        const nSamples = Math.trunc(reqFinite("mlSamples", "Sample Count"));
+        const imbalanceRatio = reqFinite("mlImb", "Imbalance Ratio");
+        const includeUq = Boolean(document.getElementById("mlIncludeUq").checked);
+        const res = await fetchJson("/api/ml/train-eval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            seed,
+            n_samples: nSamples,
+            imbalance_ratio: imbalanceRatio,
+            include_uq: includeUq,
+          }),
+        });
+        document.getElementById("mlOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("mlOut").textContent = `ML training error: ${err.message}`;
+      }
+    }
+
+    async function runRlmInvestigate() {
+      try {
+        const query = document.getElementById("rlmQuery").value.trim();
+        const context = document.getElementById("rlmContext").value;
+        const maxIterations = Math.trunc(reqFinite("rlmMaxIter", "Max Iterations"));
+        const maxSubcalls = Math.trunc(reqFinite("rlmMaxSub", "Max Recursive Sub-Calls"));
+        if (!query || !context.trim()) {
+          throw new Error("Audit query and external context must be non-empty");
+        }
+        const res = await fetchJson("/api/rlm/investigate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query,
+            context,
+            max_iterations: maxIterations,
+            max_subcalls: maxSubcalls,
+          }),
+        });
+        document.getElementById("rlmOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("rlmOut").textContent = `RLM error: ${err.message}`;
+      }
+    }
+
+    document.getElementById("rlmContext").value = buildDefaultRlmLog();
+    updateStandardFieldset();
     refreshOverview();
     loadScenarios();
   </script>

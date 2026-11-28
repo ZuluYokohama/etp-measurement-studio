@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from etp_measurement.standards.oracle_bridge import api11_1
+
+
+def _require_finite(val: float | int | None, name: str) -> float:
+    """Validate that `val` is a finite int/float (never None or bool) and return float."""
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite numeric value")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite (got {val!r})")
+    return fval
 
 
 @dataclass(frozen=True)
@@ -54,6 +65,7 @@ class ProvingResult:
     warnings: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable, rounded dictionary representation of the proving evaluation."""
         return {
             "accepted": self.accepted,
             "commodity_group": self.commodity_group,
@@ -88,44 +100,81 @@ def evaluate_proving_runs(
     """Compute API MPMS Ch. 12.2 meter factor across consecutive proving runs."""
     if not runs:
         raise ValueError("at least one prover run is required")
-    if prover.base_volume_bbl <= 0 or prover.wall_thickness_in <= 0 or prover.modulus_psi <= 0:
+    if isinstance(min_runs, bool) or not isinstance(min_runs, int) or min_runs < 1:
+        raise ValueError("min_runs must be an integer >= 1")
+
+    base_vol = _require_finite(prover.base_volume_bbl, "prover.base_volume_bbl")
+    diameter = _require_finite(prover.diameter_in, "prover.diameter_in")
+    wall_t = _require_finite(prover.wall_thickness_in, "prover.wall_thickness_in")
+    modulus = _require_finite(prover.modulus_psi, "prover.modulus_psi")
+    gamma_c = _require_finite(prover.gamma_c_per_f, "prover.gamma_c_per_f")
+    base_temp_f = _require_finite(prover.base_temp_f, "prover.base_temp_f")
+    base_p_psig = _require_finite(prover.base_pressure_psig, "prover.base_pressure_psig")
+    rep_limit = _require_finite(repeatability_limit_pct, "repeatability_limit_pct")
+    shf_limit = _require_finite(shift_limit_pct, "shift_limit_pct")
+    dens_val = _require_finite(density_value, "density_value")
+
+    if base_vol <= 0.0 or diameter <= 0.0 or wall_t <= 0.0 or modulus <= 0.0:
         raise ValueError("prover geometry and modulus must be strictly positive")
+    if gamma_c < 0.0:
+        raise ValueError("prover.gamma_c_per_f must be non-negative")
+    if rep_limit <= 0.0 or shf_limit <= 0.0:
+        raise ValueError("repeatability_limit_pct and shift_limit_pct must be strictly positive")
+
+    prior_mf: float | None = None
+    if prior_meter_factor is not None:
+        prior_mf = _require_finite(prior_meter_factor, "prior_meter_factor")
+        if prior_mf <= 0.0:
+            raise ValueError("prior_meter_factor must be strictly positive when provided")
 
     manifest = api11_1.AdapterManifest.create(
         manifest_id="proving-ch12-2",
         name="API MPMS Ch. 12.2 Proving Operator",
-        target_base_T=prover.base_temp_f,
+        target_base_T=base_temp_f,
         target_base_T_unit="F",
-        target_base_P=prover.base_pressure_psig,
+        target_base_P=base_p_psig,
         target_base_P_unit="psig",
         rounding_mode="unrounded_addendum2",
     )
 
     run_details: list[dict[str, float]] = []
     mfs: list[float] = []
+    prev_run_num: int | None = None
     for run in runs:
-        if run.meter_iv_bbl <= 0:
+        if isinstance(run.run_number, bool) or not isinstance(run.run_number, int) or run.run_number < 1:
+            raise ValueError(f"run_number must be an integer >= 1 (got {run.run_number!r})")
+        if prev_run_num is not None and run.run_number <= prev_run_num:
+            raise ValueError(f"run_number must be strictly increasing without duplicates (got {run.run_number} after {prev_run_num})")
+        prev_run_num = run.run_number
+
+        meter_iv = _require_finite(run.meter_iv_bbl, f"run {run.run_number} meter_iv_bbl")
+        if meter_iv <= 0.0:
             raise ValueError(f"run {run.run_number}: meter_iv_bbl must be positive")
-        cts_p = 1.0 + prover.gamma_c_per_f * (run.prover_temp_f - prover.base_temp_f)
-        cps_p = 1.0 + ((run.prover_pressure_psig - prover.base_pressure_psig) * prover.diameter_in) / (
-            prover.modulus_psi * prover.wall_thickness_in
-        )
+        p_temp = _require_finite(run.prover_temp_f, f"run {run.run_number} prover_temp_f")
+        p_press = _require_finite(run.prover_pressure_psig, f"run {run.run_number} prover_pressure_psig")
+        m_temp = _require_finite(run.meter_temp_f, f"run {run.run_number} meter_temp_f")
+        m_press = _require_finite(run.meter_pressure_psig, f"run {run.run_number} meter_pressure_psig")
+
+        cts_p = 1.0 + gamma_c * (p_temp - base_temp_f)
+        cps_p = 1.0 + ((p_press - base_p_psig) * diameter) / (modulus * wall_t)
+        if cts_p <= 0.0 or cps_p <= 0.0:
+            raise ValueError(f"run {run.run_number}: steel correction factors CTSp/CPSp must remain positive")
         p_eval = api11_1.evaluate_api11_1(
-            t_obs=run.prover_temp_f,
+            t_obs=p_temp,
             t_obs_unit="F",
-            p_obs=run.prover_pressure_psig,
+            p_obs=p_press,
             p_obs_unit="psig",
-            density_value=density_value,
+            density_value=dens_val,
             density_mode=density_mode,
             commodity_group=commodity_group,
             manifest=manifest,
         )
         m_eval = api11_1.evaluate_api11_1(
-            t_obs=run.meter_temp_f,
+            t_obs=m_temp,
             t_obs_unit="F",
-            p_obs=run.meter_pressure_psig,
+            p_obs=m_press,
             p_obs_unit="psig",
-            density_value=density_value,
+            density_value=dens_val,
             density_mode=density_mode,
             commodity_group=commodity_group,
             manifest=manifest,
@@ -134,9 +183,13 @@ def evaluate_proving_runs(
         cpl_p = p_eval["CPL"]
         ctl_m = m_eval["CTL"]
         cpl_m = m_eval["CPL"]
-        prover_gsv = prover.base_volume_bbl * cts_p * cps_p * ctl_p * cpl_p
-        meter_gsv_unfactored = run.meter_iv_bbl * ctl_m * cpl_m
+        prover_gsv = base_vol * cts_p * cps_p * ctl_p * cpl_p
+        meter_gsv_unfactored = meter_iv * ctl_m * cpl_m
+        if not (math.isfinite(prover_gsv) and math.isfinite(meter_gsv_unfactored)) or meter_gsv_unfactored <= 0.0:
+            raise ValueError(f"run {run.run_number}: prover or meter GSV overflowed or non-positive")
         mf_i = prover_gsv / meter_gsv_unfactored
+        if not math.isfinite(mf_i) or mf_i <= 0.0:
+            raise ValueError(f"run {run.run_number}: meter factor overflowed or non-positive")
         mfs.append(mf_i)
         run_details.append(
             {
@@ -157,24 +210,28 @@ def evaluate_proving_runs(
     mf_min = min(mfs)
     mf_max = max(mfs)
     repeatability_pct = ((mf_max - mf_min) / mf_min) * 100.0
-    repeatability_passed = repeatability_pct <= repeatability_limit_pct
+    if not (math.isfinite(composite_mf) and math.isfinite(repeatability_pct)):
+        raise ValueError("Proving composite meter factor or repeatability overflowed to non-finite value")
+    repeatability_passed = repeatability_pct <= rep_limit
 
     warnings: list[str] = []
     if len(runs) < min_runs:
         warnings.append(f"only {len(runs)} proving runs provided; API MPMS Ch. 4.8 recommends >= {min_runs}")
     if not repeatability_passed:
         warnings.append(
-            f"repeatability {repeatability_pct:.4f}% exceeds {repeatability_limit_pct:.4f}% tolerance; abort MF update and inspect prover/meter"
+            f"repeatability {repeatability_pct:.4f}% exceeds {rep_limit:.4f}% tolerance; abort MF update and inspect prover/meter"
         )
 
     mf_shift_pct: float | None = None
     shift_alert = False
-    if prior_meter_factor is not None and prior_meter_factor > 0:
-        mf_shift_pct = ((composite_mf - prior_meter_factor) / prior_meter_factor) * 100.0
-        if abs(mf_shift_pct) > shift_limit_pct:
+    if prior_mf is not None:
+        mf_shift_pct = ((composite_mf - prior_mf) / prior_mf) * 100.0
+        if not math.isfinite(mf_shift_pct):
+            raise ValueError("Proving meter factor shift overflowed to non-finite value")
+        if abs(mf_shift_pct) > shf_limit:
             shift_alert = True
             warnings.append(
-                f"meter factor shift {mf_shift_pct:+.4f}% exceeds +/-{shift_limit_pct:.2f}% SLA; verify meter mechanical health & prior-period impact"
+                f"meter factor shift {mf_shift_pct:+.4f}% exceeds +/-{shf_limit:.2f}% SLA; verify meter mechanical health & prior-period impact"
             )
 
     accepted = repeatability_passed and len(runs) >= min_runs
@@ -184,12 +241,12 @@ def evaluate_proving_runs(
         commodity_group=commodity_group,
         composite_meter_factor=composite_mf,
         repeatability_pct=repeatability_pct,
-        repeatability_limit_pct=repeatability_limit_pct,
+        repeatability_limit_pct=rep_limit,
         repeatability_passed=repeatability_passed,
-        prior_meter_factor=prior_meter_factor,
+        prior_meter_factor=prior_mf,
         mf_shift_pct=mf_shift_pct,
         shift_alert=shift_alert,
-        shift_limit_pct=shift_limit_pct,
+        shift_limit_pct=shf_limit,
         run_details=tuple(run_details),
         accepted=accepted,
         warnings=tuple(warnings),

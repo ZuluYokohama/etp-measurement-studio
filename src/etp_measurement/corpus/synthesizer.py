@@ -196,7 +196,7 @@ def _fault_and_sox_episodes() -> list[dict[str, Any]]:
                 }
             )
 
-    # 12 SOX & stakeholder escalation brief pairs (1 per scenario)
+    # 12 SOX & stakeholder escalation brief episodes (1 per scenario)
     for idx, item in enumerate(catalog, 1):
         cid = item["case_id"]
         ref = reference_solution(cid)
@@ -225,29 +225,40 @@ def _fault_and_sox_episodes() -> list[dict[str, Any]]:
     return episodes
 
 
-def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
-    """Generate deterministic train/eval JSONL files and SHA-256 manifest."""
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+_EVAL_STD_GROUPS = frozenset(
+    {
+        "STD-API11-04",
+        "STD-API11-08",
+        "STD-PROV-04",
+        "STD-TANK-04",
+        "STD-NGL-04",
+        "STD-GAS-04",
+    }
+)
+_EVAL_CASE_GROUPS = frozenset({"ETP-06", "ETP-11"})
 
+
+def build_corpus_bundle() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Build deterministic grouped-stratified train/eval episodes and manifest in memory without touching disk."""
     std_eps = _standards_episodes()
     flt_sox_eps = _fault_and_sox_episodes()
     all_episodes = std_eps + flt_sox_eps
 
-    # Deterministic 80/20 stratified split (every 5th episode goes to eval -> 48 train / 12 eval)
-    train_eps = [ep for idx, ep in enumerate(all_episodes) if idx % 5 != 4]
-    eval_eps = [ep for idx, ep in enumerate(all_episodes) if idx % 5 == 4]
+    for ep in all_episodes:
+        ep["split_group"] = ep["case_id"] if "case_id" in ep else ep["episode_id"]
 
-    train_path = output_dir / "etp_measurement_train.jsonl"
-    eval_path = output_dir / "etp_measurement_eval.jsonl"
-    train_bytes = "".join(json.dumps(ep, sort_keys=True) + "\n" for ep in train_eps).encode("utf-8")
-    eval_bytes = "".join(json.dumps(ep, sort_keys=True) + "\n" for ep in eval_eps).encode("utf-8")
-    train_path.write_bytes(train_bytes)
-    eval_path.write_bytes(eval_bytes)
+    eval_groups = _EVAL_STD_GROUPS | _EVAL_CASE_GROUPS
+    # Grouped stratified 80/20 split: keeps FLT+SOX pairs with identical case_id together (zero case leakage)
+    train_eps = [ep for ep in all_episodes if ep["split_group"] not in eval_groups]
+    eval_eps = [ep for ep in all_episodes if ep["split_group"] in eval_groups]
+
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
 
     all_verified = all(bool(ep.get("verified")) for ep in all_episodes)
     manifest = {
         "schema": "etp-measurement.corpus-manifest.v1",
+        "split_strategy": "grouped_stratified_zero_leakage_v1",
         "all_verified": all_verified,
         "total_episodes": len(all_episodes),
         "train_count": len(train_eps),
@@ -262,6 +273,235 @@ def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
             "etp_measurement_eval.jsonl": {"sha256": _sha256_bytes(eval_bytes), "bytes": len(eval_bytes)},
         },
     }
+    return train_eps, eval_eps, manifest
+
+
+def synthesize_corpus(output_dir: Path) -> dict[str, Any]:
+    """Generate deterministic grouped-stratified train/eval JSONL files and SHA-256 manifest."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    train_eps, eval_eps, manifest = build_corpus_bundle()
+
+    train_path = output_dir / "etp_measurement_train.jsonl"
+    eval_path = output_dir / "etp_measurement_eval.jsonl"
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
+    train_path.write_bytes(train_bytes)
+    eval_path.write_bytes(eval_bytes)
+
     manifest_path = output_dir / "corpus_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    return {"manifest_path": str(manifest_path), **manifest}
+
+
+def _multimodal_episodes(seed: int = 42) -> list[dict[str, Any]]:
+    """Build verified R2 (analytics), R3 (ML/UQ), and R4 (RLM) multi-modal corpus episodes."""
+    import math
+    import random
+
+    import numpy as np
+
+    from etp_measurement.analytics import (
+        analyze_network_sheaf_hodge,
+        analyze_tda_zigzag,
+        analyze_telemetry_kernel,
+    )
+    from etp_measurement.ml import (
+        generate_etp_maintenance_dataset,
+        run_bayesian_uq_and_diagnostics,
+        train_and_evaluate_maintenance,
+    )
+    from etp_measurement.rlm import RLMConfig, run_rlm_audit, run_rlm_benchmarks
+
+    rng = random.Random(seed)
+    episodes: list[dict[str, Any]] = []
+
+    # R2: Kernel telemetry (2 episodes sharing split_group MM-R2-KERNEL)
+    for idx, (unit_sym, freq) in enumerate((("BBL", 0.08), ("MCF", 0.11)), 1):
+        ts = [float(i) * 60.0 for i in range(64)]
+        vals = [1000.0 + 12.0 * math.sin(2.0 * math.pi * freq * i) + rng.uniform(-0.03, 0.03) for i in range(64)]
+        kres = analyze_telemetry_kernel(ts, vals, unit_symbol=unit_sym)
+        episodes.append(
+            {
+                "episode_id": f"MM-R2-KERN-{idx:02d}",
+                "category": "multimodal_kernel_analytics",
+                "split_group": "MM-R2-KERNEL",
+                "input": {"unit_symbol": unit_sym, "n_samples": 64, "freq": freq},
+                "oracle_target": kres,
+                "verified": bool(kres["cayley_spectral_norm"] <= 1.0 + 1e-9 and kres["sheaf_energy_identity_err"] < 1e-10),
+            }
+        )
+
+    # R2: Sheaf/Hodge + Zigzag TDA (2 episodes sharing split_group MM-R2-TOPOLOGY -> eval)
+    b0 = [[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 0.0, 1.0]]
+    b1 = [[1.0, 1.0, -1.0]]
+    sres = analyze_network_sheaf_hodge(b0, [1170.0, 1167.2217, -2.7783], [1170.0, 0.0, -1170.0], incidence_b1=b1)
+    episodes.append(
+        {
+            "episode_id": "MM-R2-SHEAF-01",
+            "category": "multimodal_sheaf_hodge_gnn",
+            "split_group": "MM-R2-TOPOLOGY",
+            "input": {"nodes": 3, "edges": 3, "loops": 1},
+            "oracle_target": sres,
+            "verified": bool(sres["energy_identity_err"] < 1e-12),
+        }
+    )
+
+    cloud0 = [[math.cos(2.0 * math.pi * i / 12.0), math.sin(2.0 * math.pi * i / 12.0)] for i in range(12)]
+    cloud1 = [[1.2 * p[0] + 0.05, 1.2 * p[1]] for p in cloud0]
+    tres = analyze_tda_zigzag([cloud0, cloud1], k_nn=3, seed=seed)
+    episodes.append(
+        {
+            "episode_id": "MM-R2-TDA-01",
+            "category": "multimodal_tda_zigzag",
+            "split_group": "MM-R2-TOPOLOGY",
+            "input": {"k_nn": 3, "layers": 2},
+            "oracle_target": tres,
+            "verified": bool(len(tres["betti_0"]) == 2 and tres["w1_drift"] >= 0.0),
+        }
+    )
+
+    # R3: Predictive maintenance & Bayesian UQ
+    for idx, s_off in enumerate((0, 1), 1):
+        mres = train_and_evaluate_maintenance(seed=seed + s_off, n_samples=240, imbalance_ratio=0.15)
+        episodes.append(
+            {
+                "episode_id": f"MM-R3-MAINT-{idx:02d}",
+                "category": "multimodal_predictive_maintenance",
+                "split_group": "MM-R3-MAINT",
+                "input": {"seed": seed + s_off, "n_samples": 240, "imbalance_ratio": 0.15},
+                "oracle_target": mres,
+                "verified": bool(mres["leakage_verified"] and mres["roc_auc"] >= 0.70),
+            }
+        )
+
+    ds = generate_etp_maintenance_dataset(seed=seed, n_samples=80, imbalance_ratio=0.15)
+    X_mat = np.array(ds["X"], dtype=float, copy=True)
+    col_med = np.nanmedian(X_mat, axis=0)
+    r_nan, c_nan = np.where(np.isnan(X_mat))
+    X_mat[r_nan, c_nan] = col_med[c_nan]
+    y_vec = [int(v) for v in ds["y_maint"].tolist()]
+    uq_res = run_bayesian_uq_and_diagnostics(X_mat[:64].tolist(), y_vec[:64], query_points=X_mat[64:].tolist(), seed=seed)
+    episodes.append(
+        {
+            "episode_id": "MM-R3-UQ-01",
+            "category": "multimodal_bayesian_uq",
+            "split_group": "MM-R3-UQ",
+            "input": {"n_train": 64, "n_query": 16, "reject_cost_ratio": 0.35},
+            "oracle_target": uq_res,
+            "verified": bool(len(uq_res["posterior_probs"]) == 16 and uq_res["rademacher_complexity"] > 0.0),
+        }
+    )
+
+    # R4: RLM long-context audits & benchmarks
+    scada_lines = ["scan_id,asset_id,timestamp_utc,volume_bbl,temp_f,pressure_psig,sox_note"]
+    for i in range(60):
+        if i == 30:
+            scada_lines.append("00030,MTR-909,2026-11-27T12:00:00Z,-999.25,NULL,55.0,DEAD_CHANNEL_NEEDLE")
+        elif 15 <= i < 20:
+            scada_lines.append(f"{i:05d},PT-404,2026-11-27T08:{i:02d}:00Z,510.2,75.5,42.0,STUCK_PRESSURE_SCAN")
+        else:
+            scada_lines.append(f"{i:05d},MTR-101,2026-11-27T09:{i:02d}:00Z,505.0,74.0,48.5,OK")
+    scada_ctx = "\n".join(scada_lines) + "\n"
+    for idx, q in enumerate(
+        (
+            "Locate dead channel -999.25 DEAD_CHANNEL_NEEDLE.",
+            "Identify stuck pressure 42.0 STUCK_PRESSURE_SCAN.",
+        ),
+        1,
+    ):
+        ares = run_rlm_audit(scada_ctx, q, config=RLMConfig(max_iterations=6, max_subcalls=16))
+        episodes.append(
+            {
+                "episode_id": f"MM-R4-AUDIT-{idx:02d}",
+                "category": "multimodal_rlm_audit",
+                "split_group": "MM-R4-SCADA",
+                "input": {"query": q, "context_lines": len(scada_lines)},
+                "oracle_target": ares,
+                "verified": bool(ares["verified"]),
+            }
+        )
+
+    bres = run_rlm_benchmarks(seed=seed)
+    episodes.append(
+        {
+            "episode_id": "MM-R4-BENCH-01",
+            "category": "multimodal_rlm_benchmarks",
+            "split_group": "MM-R4-BENCH",
+            "input": {"seed": seed},
+            "oracle_target": bres,
+            "verified": bool(bres["all_passed"]),
+        }
+    )
+    return episodes
+
+
+_MULTIMODAL_EVAL_GROUPS = frozenset({"MM-R2-TOPOLOGY", "MM-R3-UQ", "MM-R4-BENCH"})
+
+
+def build_multimodal_corpus_bundle(
+    seed: int = 42,
+    *,
+    include_baseline: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Build opt-in grouped-stratified multi-modal corpus bundle spanning R2, R3, and R4 episodes."""
+    mm_eps = _multimodal_episodes(seed=seed)
+    if include_baseline:
+        base_train, base_eval, _ = build_corpus_bundle()
+    else:
+        base_train, base_eval = [], []
+
+    mm_train = [ep for ep in mm_eps if ep["split_group"] not in _MULTIMODAL_EVAL_GROUPS]
+    mm_eval = [ep for ep in mm_eps if ep["split_group"] in _MULTIMODAL_EVAL_GROUPS]
+
+    train_eps = base_train + mm_train
+    eval_eps = base_eval + mm_eval
+    all_episodes = train_eps + eval_eps
+
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
+
+    cat_counts: dict[str, int] = {}
+    for ep in all_episodes:
+        cat = str(ep["category"])
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+
+    manifest = {
+        "schema": "etp-measurement.multimodal-corpus-manifest.v1",
+        "split_strategy": "grouped_stratified_zero_leakage_multimodal_v1",
+        "all_verified": all(bool(ep.get("verified")) for ep in all_episodes),
+        "total_episodes": len(all_episodes),
+        "train_count": len(train_eps),
+        "eval_count": len(eval_eps),
+        "multimodal_count": len(mm_eps),
+        "category_counts": cat_counts,
+        "files": {
+            "etp_multimodal_train.jsonl": {"sha256": _sha256_bytes(train_bytes), "bytes": len(train_bytes)},
+            "etp_multimodal_eval.jsonl": {"sha256": _sha256_bytes(eval_bytes), "bytes": len(eval_bytes)},
+        },
+    }
+    return train_eps, eval_eps, manifest
+
+
+def synthesize_multimodal_corpus(
+    output_dir: Path,
+    seed: int = 42,
+    *,
+    include_baseline: bool = True,
+) -> dict[str, Any]:
+    """Synthesize opt-in R1–R4 multi-modal JSONL train/eval corpus and SHA-256 manifest."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    train_eps, eval_eps, manifest = build_multimodal_corpus_bundle(seed=seed, include_baseline=include_baseline)
+    train_path = output_dir / "etp_multimodal_train.jsonl"
+    eval_path = output_dir / "etp_multimodal_eval.jsonl"
+    train_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in train_eps).encode("utf-8")
+    eval_bytes = "".join(json.dumps(ep, sort_keys=True, allow_nan=False) + "\n" for ep in eval_eps).encode("utf-8")
+    train_path.write_bytes(train_bytes)
+    eval_path.write_bytes(eval_bytes)
+
+    manifest_path = output_dir / "multimodal_corpus_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     return {"manifest_path": str(manifest_path), **manifest}
