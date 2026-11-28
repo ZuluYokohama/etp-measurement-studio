@@ -41,11 +41,23 @@ Energy Transfer Partners **Sr. Analyst – Measurement (Req. 20150)** measuremen
 - `POST /api/ml/train-eval` — Imbalance-aware predictive maintenance, L&G attribution, and optional Bayesian UQ
 - `POST /api/rlm/investigate` — AST-sandboxed external-REPL RLM audit probe
 
+## Environment Configuration
+
+All staged sibling repository and artifact paths default cleanly under `$HOME` and can be overridden via environment variables:
+
+- `ETP_V150_SRC_DIR` — Path to `HaDukeNN_LLM-v1.5.0-liquid-measurement-scene/src`
+- `ETP_HOLDFAST_DIR` — Path to `ZuluYokohama/holdfast` witness reference repository
+- `ETP_MISSION_LAB_ROOT` — Path to `ZuluYokohama/mission-lab`
+- `ETP_JOVIN_HARNESS_BIN` — Path to `jovin-harness` CLI executable
+- `ETP_HOST_VENV_PYTHON` — Path to host Python interpreter with `mission-lab` dependencies
+- `ETP_STUDIO_ARTIFACTS_DIR` — Output directory for generated `.xlsx`, CSV, corpus, and ledger artifacts
+
 ## Verification
 
 ```bash
 .venv/bin/ruff check src tests
-.venv/bin/pytest --ignore=tests/e2e -v
+.venv/bin/pytest -v                      # Full 237-test unit + 5-tier E2E suite
+.venv/bin/pytest --ignore=tests/e2e -v   # Fast 116-test unit/integration suite
 .venv/bin/etp-studio parity
 .venv/bin/etp-studio oversight
 ```

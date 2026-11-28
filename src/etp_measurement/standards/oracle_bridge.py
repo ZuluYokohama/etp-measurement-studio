@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
-V150_SRC_DIR = Path("/home/roguegringo/HaDukeNN_LLM-v1.5.0-liquid-measurement-scene/src")
-HOLDFAST_DIR = Path("/home/roguegringo/holdfast")
+V150_SRC_DIR = Path(
+    os.environ.get("ETP_V150_SRC_DIR", str(Path.home() / "HaDukeNN_LLM-v1.5.0-liquid-measurement-scene" / "src"))
+)
+HOLDFAST_DIR = Path(os.environ.get("ETP_HOLDFAST_DIR", str(Path.home() / "holdfast")))
 
 
 def ensure_v150_on_path() -> Path:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import subprocess
 import threading
@@ -22,16 +23,18 @@ import pytest
 from etp_measurement.training import reference_solution
 from etp_measurement.web import create_server
 
-STUDIO_ROOT = Path("/home/roguegringo/etp-measurement-studio")
+STUDIO_ROOT = Path(__file__).resolve().parents[2]
 CLI_BIN = STUDIO_ROOT / ".venv" / "bin" / "etp-studio"
 VENV_PYTHON = STUDIO_ROOT / ".venv" / "bin" / "python"
-V150_ROOT = Path("/home/roguegringo/HaDukeNN_LLM-v1.5.0-liquid-measurement-scene")
+V150_ROOT = Path(os.environ.get("ETP_V150_ROOT", str(Path.home() / "HaDukeNN_LLM-v1.5.0-liquid-measurement-scene")))
 V150_FREEZE_SHA256 = "e2021bd18cbc9e7893e9219df0266a1fbe81cf7a3ffe0d0233580ea188c56274"
 V150_CANONICAL_ANCHOR = "307711a4d841c2c8fa0bbd954d15b2a585012608528c9f53b9ea08ad717bd7c4"
-OVERSIGHT_REPORT_PATH = Path("/home/roguegringo/liquid-oversight-v150/oversight_report.json")
-MISSION_LAB_ROOT = Path("/home/roguegringo/mission-lab")
+OVERSIGHT_REPORT_PATH = Path(
+    os.environ.get("ETP_OVERSIGHT_REPORT_PATH", str(Path.home() / "liquid-oversight-v150" / "oversight_report.json"))
+)
+MISSION_LAB_ROOT = Path(os.environ.get("ETP_MISSION_LAB_ROOT", str(Path.home() / "mission-lab")))
 MISSION_LAB_CHECK = MISSION_LAB_ROOT / "tools" / "check_repository.py"
-HOST_VENV_PYTHON = Path("/home/roguegringo/.venv/bin/python")
+HOST_VENV_PYTHON = Path(os.environ.get("ETP_HOST_VENV_PYTHON", str(Path.home() / ".venv" / "bin" / "python")))
 
 
 def _reject_non_finite_constant(const: str) -> Any:

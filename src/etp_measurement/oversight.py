@@ -16,9 +16,11 @@ from typing import Any
 from etp_measurement.standards.oracle_bridge import ensure_v150_on_path
 
 STUDIO_ROOT = Path(__file__).resolve().parents[2]
-MISSION_LAB_ROOT = Path("/home/roguegringo/mission-lab")
-JOVIN_HARNESS_BIN = Path("/home/roguegringo/jovin-harness/.venv/bin/jovin-harness")
-HOST_VENV_PYTHON = Path("/home/roguegringo/.venv/bin/python")
+MISSION_LAB_ROOT = Path(os.environ.get("ETP_MISSION_LAB_ROOT", str(Path.home() / "mission-lab")))
+JOVIN_HARNESS_BIN = Path(
+    os.environ.get("ETP_JOVIN_HARNESS_BIN", str(Path.home() / "jovin-harness" / ".venv" / "bin" / "jovin-harness"))
+)
+HOST_VENV_PYTHON = Path(os.environ.get("ETP_HOST_VENV_PYTHON", str(Path.home() / ".venv" / "bin" / "python")))
 
 
 def _sha256_bytes(data: bytes) -> str:

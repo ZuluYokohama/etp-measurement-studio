@@ -146,3 +146,14 @@ Milestone M6 executed sequential opaque-box E2E verification across Tiers 1–4 
 - **Lint (`ruff check src tests`)**: `All checks passed!` (`0` errors).
 - **Parity & Oversight (`etp-studio parity`, `etp-studio oversight`)**: `"passed": true` (`rho_60_kg_m3=832.024017`, `ctl=0.989995`, `lact_7_nsv_5dec_cents_bbl=1169.95`, `system_gain_loss_5dec_bbl=-2.7783`; `ast.passed=true` on `6` standards modules; `mission_lab.replay_verified=true`).
 - **Workspace Invariants (R6)**: `HaDukeNN_LLM` clean on `iter/v120-unified-tri-machine`; `HaDukeNN_LLM-v1.5.0-liquid-measurement-scene` freeze SHA & anchor intact; `mission-lab` `tools/check_repository.py` passing (`406` files, clean); zero tracked artifacts, venvs, `.agents/`, or `/home/roguegringo/data/` files.
+
+---
+
+## 6. Pre-Push GitHub Review & Portability Remediation (`P-01` – `P-04`)
+
+| ID | Scope | Remediation Summary | Verification |
+|---|---|---|---|
+| P-01 | `src/etp_measurement/standards/oracle_bridge.py` | Replaced hardcoded user home paths for `V150_SRC_DIR` and `HOLDFAST_DIR` with `os.environ.get(...)` overrides defaulting to `Path.home() / ...` using stdlib `os` only (preserving pure-stdlib AST compliance). | `ruff check`, `etp-studio parity`, `etp-studio oversight` |
+| P-02 | `src/etp_measurement/oversight.py`, `tests/e2e/conftest.py` | Replaced hardcoded `/home/roguegringo/...` paths with `ETP_MISSION_LAB_ROOT`, `ETP_JOVIN_HARNESS_BIN`, `ETP_HOST_VENV_PYTHON`, `ETP_V150_ROOT`, and `ETP_OVERSIGHT_REPORT_PATH` env overrides defaulting to `Path.home() / ...`, and derived `STUDIO_ROOT` via `Path(__file__).resolve().parents[2]`. | `pytest -v` (`237 passed`), `etp-studio oversight` |
+| P-03 | `README.md` | Documented full `237`-test verification command (`.venv/bin/pytest -v`) alongside unit-only fast suite and added environment-variable configuration reference (`ETP_V150_SRC_DIR`, `ETP_HOLDFAST_DIR`, `ETP_MISSION_LAB_ROOT`, `ETP_JOVIN_HARNESS_BIN`, `ETP_HOST_VENV_PYTHON`, `ETP_STUDIO_ARTIFACTS_DIR`). | Documentation review |
+| P-04 | Git identity & secret/path hygiene | Aligned repository git author (`Zulu Operations <290113042+ZuluYokohama@users.noreply.github.com>`) with the `ZuluYokohama` GitHub account and verified clean pre-push secret/path scan across tracked files. | `git grep`, `git status` |
