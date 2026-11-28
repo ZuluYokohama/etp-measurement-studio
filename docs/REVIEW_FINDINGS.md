@@ -109,3 +109,14 @@
 - `training/scenarios.py`: Aligned `ETP-07` harmonic cohomology comment with `100%` $H^1$ edge vector `[24.0, 24.0, -24.0]`.
 - `corpus/synthesizer.py`: Fixed `brief pairs` -> `brief episodes (1 per scenario)` and documented grouped stratified zero-leakage split.
 - `cli.py`: Updated `export-xlsx` help string to `"generate 6-sheet Excel close workbook & evaluated CSVs"`.
+
+---
+
+## 4. R2–R5 Multi-Modal Synthesis & Workbench Integration (Milestones M2–M5)
+
+| Milestone | Scope | Key Modules | Verification Summary |
+|---|---|---|---|
+| M2 | R2 Dimensional Algebra, Kernel, Sheaf/Hodge/GNN, Zigzag TDA | `analytics/{dimensional,time_series_kernel,sheaf_hodge_spectral,tda_zigzag}.py` | `tests/test_analytics_kernel_tda.py` (`9 passed`), strict finite JSON, `||d1 @ d0|| <= 1e-10`, Cayley `||Psi||_2 <= 1`, Hodge energy identity `< 1e-12` |
+| M3 | R3 Predictive Maintenance, L&G Attribution, Bayesian UQ, Diagnostics | `ml/{predictive_maintenance,bayesian_uq,diagnostics}.py` | `tests/test_ml_predictive_maintenance.py` (`28 passed`), zero train/test leakage (`leakage_verified=True`), out-of-sample `roc_auc >= 0.70`, Chow reject & Rademacher/margin bounds |
+| M4 | R4 AST-Sandboxed REPL, Recursive RLM Engine & Audit Benchmarks | `rlm/{sandbox,engine,benchmarks}.py` | `tests/test_rlm_workbench.py` (`48 passed`), AST/dunder/import sandbox blocking, batched `llm_query_batch`, S-NIAH/OOLONG/OOLONG-Pairs passing |
+| M5 | R5 CLI, Zero-CDN Web Studio, Opt-In Multimodal Corpus, Docs & PR Hygiene | `cli.py`, `web/server.py`, `web/static/studio.html`, `corpus/synthesizer.py` | `analytics`, `train-ml`, `rlm-probe` CLI; `POST /api/analytics/kernel`, `/api/ml/train-eval`, `/api/rlm/investigate` w/ `_reject_non_finite` & `allow_nan=False`; zero-CDN 9-tab UI `< 60 KiB`; `ruff check` `0` errors; AST public docstring audit `0` missing |

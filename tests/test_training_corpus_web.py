@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import subprocess
 import sys
 import threading
@@ -12,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from etp_measurement.corpus import synthesize_corpus
+from etp_measurement.corpus import synthesize_corpus, synthesize_multimodal_corpus
 from etp_measurement.oversight import _is_allowed_module, audit_standards_ast_and_anticheat
 from etp_measurement.training import (
     CompetencyLedger,
@@ -493,3 +495,225 @@ def test_cli_portable_drill_no_record_and_oversight_ast_relative_guard(tmp_path)
     assert not (tmp_path / "competency_ledger.json").exists()
     assert _is_allowed_module("etp_measurement.standards.ngl_11_2", {"etp_measurement"}) is True
     assert _is_allowed_module("etp_measurement.analytics.dimensional", {"etp_measurement"}) is False
+
+
+def test_cli_r2_r3_r4_subcommands_and_error_paths(tmp_path):
+    # Zero-arg execution for analytics, train-ml, and rlm-probe
+    anl = subprocess.run(
+        [sys.executable, "-m", "etp_measurement.cli", "analytics"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    anl_json = json.loads(anl.stdout)
+    assert anl_json["mode"] == "all"
+    assert anl_json["tau_star"] >= 1
+    assert anl_json["cayley_spectral_norm"] <= 1.0 + 1e-9
+    assert "hvg_ks_stat" in anl_json
+    assert anl_json["sheaf_hodge"]["energy_identity_err"] < 1e-12
+    assert len(anl_json["tda_zigzag"]["betti_0"]) == 2
+
+    anl_sheaf = subprocess.run(
+        [sys.executable, "-m", "etp_measurement.cli", "analytics", "--mode", "sheaf"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(anl_sheaf.stdout)["mode"] == "sheaf"
+
+    ml_proc = subprocess.run(
+        [sys.executable, "-m", "etp_measurement.cli", "train-ml", "--n-samples", "240", "--with-uq"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    ml_json = json.loads(ml_proc.stdout)
+    assert ml_json["leakage_verified"] is True
+    assert ml_json["roc_auc"] >= 0.70
+    assert "bayesian_uq" in ml_json
+
+    rlm_proc = subprocess.run(
+        [sys.executable, "-m", "etp_measurement.cli", "rlm-probe"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rlm_json = json.loads(rlm_proc.stdout)
+    assert rlm_json["verified"] is True
+
+    rlm_bench = subprocess.run(
+        [sys.executable, "-m", "etp_measurement.cli", "rlm-probe", "--benchmarks"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(rlm_bench.stdout)["all_passed"] is True
+
+    # Invalid arguments exit non-zero cleanly
+    for bad_argv in (
+        ["analytics", "--samples", "2"],
+        ["analytics", "--bad-flag"],
+        ["train-ml", "--imbalance-ratio", "2.0"],
+        ["rlm-probe", "--context-file", str(tmp_path / "missing.log")],
+    ):
+        bad_proc = subprocess.run(
+            [sys.executable, "-m", "etp_measurement.cli", *bad_argv],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_proc.returncode != 0
+
+
+def test_web_r2_r3_r4_endpoints_and_strict_json_validation(tmp_path):
+    srv, _ = create_server(host="127.0.0.1", port=0, artifacts_dir=tmp_path)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        ts = [float(i) * 60.0 for i in range(64)]
+        vals = [1000.0 + 10.0 * math.sin(0.5 * i) for i in range(64)]
+
+        # 1. Analytics endpoints (kernel, sheaf, tda)
+        req_k = urllib.request.Request(
+            f"{base}/api/analytics/kernel",
+            data=json.dumps({"timestamps": ts, "values": vals, "unit_symbol": "BBL"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        k_out = json.loads(urllib.request.urlopen(req_k).read().decode("utf-8"))
+        assert k_out["tau_star"] >= 1
+        assert "hvg_ks_stat" in k_out
+
+        req_s = urllib.request.Request(
+            f"{base}/api/analytics/kernel",
+            data=json.dumps(
+                {
+                    "mode": "sheaf",
+                    "incidence_b0": [[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 0.0, 1.0]],
+                    "incidence_b1": [[1.0, 1.0, -1.0]],
+                    "edge_flows": [1170.0, 1167.2217, -2.7783],
+                    "node_signals": [1170.0, 0.0, -1170.0],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        s_out = json.loads(urllib.request.urlopen(req_s).read().decode("utf-8"))
+        assert s_out["energy_identity_err"] < 1e-12
+
+        cloud0 = [[math.cos(i * 0.5), math.sin(i * 0.5)] for i in range(10)]
+        cloud1 = [[p[0] * 1.1, p[1] * 1.1] for p in cloud0]
+        req_t = urllib.request.Request(
+            f"{base}/api/analytics/kernel",
+            data=json.dumps({"mode": "tda", "point_clouds": [cloud0, cloud1], "k_nn": 3}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        t_out = json.loads(urllib.request.urlopen(req_t).read().decode("utf-8"))
+        assert len(t_out["betti_0"]) == 2
+
+        # 2. ML train-eval with include_uq
+        req_ml = urllib.request.Request(
+            f"{base}/api/ml/train-eval",
+            data=json.dumps({"seed": 42, "n_samples": 240, "imbalance_ratio": 0.15, "include_uq": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        ml_out = json.loads(urllib.request.urlopen(req_ml).read().decode("utf-8"))
+        assert ml_out["leakage_verified"] is True
+        assert ml_out["roc_auc"] >= 0.70
+        assert "bayesian_uq" in ml_out
+
+        # 3. RLM investigate
+        scada_log = "\n".join(
+            [
+                "scan_id,asset_id,timestamp_utc,volume_bbl,temp_f,pressure_psig,sox_note",
+                "00001,MTR-101,2026-11-27T08:00:00Z,500.0,74.0,48.0,OK",
+                "00002,MTR-909,2026-11-27T08:01:00Z,-999.25,NULL,55.0,DEAD_CHANNEL_NEEDLE",
+            ]
+        )
+        req_rlm = urllib.request.Request(
+            f"{base}/api/rlm/investigate",
+            data=json.dumps({"context": scada_log, "query": "Find asset with -999.25 and DEAD_CHANNEL_NEEDLE"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        rlm_out = json.loads(urllib.request.urlopen(req_rlm).read().decode("utf-8"))
+        assert rlm_out["verified"] is True
+
+        # 4. 400 boundaries: NaN/Infinity rejected at _read_json, invalid params, missing context/query
+        for route, raw_payload in (
+            ("/api/analytics/kernel", b'{"timestamps": [0.0, 1.0, 2.0, 3.0], "values": [1.0, NaN, 2.0, 3.0]}'),
+            ("/api/analytics/kernel", b'{"timestamps": [0.0, 1.0, 2.0, 3.0], "values": [1.0, Infinity, 2.0, 3.0]}'),
+            ("/api/analytics/kernel", b'{"mode": "kernel"}'),
+            ("/api/ml/train-eval", b'{"seed": true, "n_samples": 200}'),
+            ("/api/ml/train-eval", b'{"imbalance_ratio": 2.0}'),
+            ("/api/rlm/investigate", b'{"query": "missing context"}'),
+            ("/api/rlm/investigate", b'{"context": "log", "query": "   "}'),
+        ):
+            req_bad = urllib.request.Request(
+                f"{base}{route}",
+                data=raw_payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_bad:
+                urllib.request.urlopen(req_bad)
+            assert exc_bad.value.code == 400
+            err_body = json.loads(exc_bad.value.read().decode("utf-8"))
+            assert "error" in err_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_studio_html_integrates_r2_r3_r4_zero_cdn_and_size_budget():
+    html_path = Path(__file__).resolve().parents[1] / "src" / "etp_measurement" / "web" / "static" / "studio.html"
+    raw = html_path.read_bytes()
+    html = raw.decode("utf-8")
+    assert len(raw) < 300 * 1024
+    assert re.search(r"<script\b[^>]*\bsrc\s*=", html, re.I) is None
+    for marker in (
+        "/api/analytics/kernel",
+        "/api/ml/train-eval",
+        "/api/rlm/investigate",
+        'id="analytics"',
+        'id="ml"',
+        'id="rlm"',
+    ):
+        assert marker in html
+
+
+def test_multimodal_corpus_synthesis_opt_in_and_zero_leakage(tmp_path):
+    base_rep = synthesize_corpus(tmp_path / "base")
+    assert base_rep["total_episodes"] == 60
+    assert base_rep["train_count"] == 48
+    assert base_rep["eval_count"] == 12
+
+    mm_rep = synthesize_multimodal_corpus(tmp_path / "multimodal", seed=42)
+    assert mm_rep["all_verified"] is True
+    assert mm_rep["multimodal_count"] == 10
+    assert mm_rep["total_episodes"] == 70
+    train_eps = [
+        json.loads(line)
+        for line in (tmp_path / "multimodal" / "etp_multimodal_train.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    eval_eps = [
+        json.loads(line)
+        for line in (tmp_path / "multimodal" / "etp_multimodal_eval.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    train_groups = {ep["split_group"] for ep in train_eps}
+    eval_groups = {ep["split_group"] for ep in eval_eps}
+    assert train_groups.isdisjoint(eval_groups)
+    cats = {ep["category"] for ep in train_eps + eval_eps}
+    assert {
+        "multimodal_kernel_analytics",
+        "multimodal_sheaf_hodge_gnn",
+        "multimodal_tda_zigzag",
+        "multimodal_predictive_maintenance",
+        "multimodal_bayesian_uq",
+        "multimodal_rlm_audit",
+        "multimodal_rlm_benchmarks",
+    }.issubset(cats)

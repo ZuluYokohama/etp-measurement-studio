@@ -44,6 +44,9 @@
     <button data-tab="drills">12 ETP Incident Drills</button>
     <button data-tab="excel">SOX Close &amp; Excel</button>
     <button data-tab="corpus">Track B Corpus &amp; Scorecard</button>
+    <button data-tab="analytics">Analytics (Kernel / Sheaf / TDA)</button>
+    <button data-tab="ml">Predictive Maint. &amp; UQ</button>
+    <button data-tab="rlm">RLM Long-Context Audit</button>
   </nav>
   <main>
     <section id="overview" class="tab active">
@@ -214,6 +217,80 @@
         <h3>Track B Verified Model Training Corpus</h3>
         <button class="primary" onclick="synthesizeCorpus()">Synthesize Corpus to Disk</button>
         <pre id="corpusOut">Loading /api/corpus/preview...</pre>
+      </div>
+    </section>
+
+    <section id="analytics" class="tab">
+      <div class="card">
+        <h3>Multi-Modal Kernel, Sheaf/Hodge GNN &amp; Zigzag TDA Analytics</h3>
+        <div class="grid">
+          <div>
+            <label>Analytics Mode</label>
+            <select id="anlMode">
+              <option value="kernel">Telemetry Kernel (Scale / RN / HVG / Haar / Koopman)</option>
+              <option value="sheaf">Network Sheaf / 1-Hodge / Ollivier-Ricci / GNN</option>
+              <option value="tda">Persistent &amp; Zigzag TDA (kNN-VR)</option>
+            </select>
+            <label>Unit Symbol (Kernel Mode)</label>
+            <select id="anlUnit">
+              <option value="BBL">BBL</option>
+              <option value="MCF">MCF</option>
+              <option value="PSIA">PSIA</option>
+              <option value="KG_M3">KG_M3</option>
+            </select>
+            <label>Sample Count (for synthetic telemetry)</label>
+            <input id="anlSamples" type="number" min="16" max="512" value="128" />
+          </div>
+          <div>
+            <label>Custom JSON Payload (optional override; leave blank for deterministic preset)</label>
+            <textarea id="anlJson" rows="6" placeholder='{"timestamps": [...], "values": [...], "unit_symbol": "BBL"}'></textarea>
+            <button class="primary" onclick="runAnalytics()">Run R2 Analytics</button>
+          </div>
+        </div>
+        <pre id="anlOut"></pre>
+      </div>
+    </section>
+
+    <section id="ml" class="tab">
+      <div class="card">
+        <h3>Predictive Maintenance, L&amp;G Attribution &amp; Bayesian UQ</h3>
+        <div class="grid">
+          <div>
+            <label>Random Seed</label>
+            <input id="mlSeed" type="number" step="1" value="42" />
+            <label>Sample Count (&ge; 40)</label>
+            <input id="mlSamples" type="number" step="10" min="40" value="400" />
+          </div>
+          <div>
+            <label>Imbalance Ratio ([0.02, 0.50])</label>
+            <input id="mlImb" type="number" step="0.01" min="0.02" max="0.50" value="0.12" />
+            <label><input id="mlIncludeUq" type="checkbox" style="width:auto;margin-right:6px" checked />Include Bayesian UQ, GP Drift &amp; Margin Bounds</label>
+            <button class="primary" onclick="runMlTrainEval()">Train &amp; Evaluate Models</button>
+          </div>
+        </div>
+        <pre id="mlOut"></pre>
+      </div>
+    </section>
+
+    <section id="rlm" class="tab">
+      <div class="card">
+        <h3>RLM Long-Context External-REPL Investigator</h3>
+        <div class="grid">
+          <div>
+            <label>Audit Query</label>
+            <input id="rlmQuery" value="Find dead-channel (-999.25 / DEAD_CHANNEL_NEEDLE) and stuck pressure (42.0) anomalies." />
+            <label>Max Iterations</label>
+            <input id="rlmMaxIter" type="number" min="1" max="16" value="8" />
+            <label>Max Recursive Sub-Calls</label>
+            <input id="rlmMaxSub" type="number" min="0" max="64" value="24" />
+            <button class="primary" onclick="runRlmInvestigate()">Run RLM Probe</button>
+          </div>
+          <div>
+            <label>External Context Log (offloaded into sandboxed REPL)</label>
+            <textarea id="rlmContext" rows="8"></textarea>
+          </div>
+        </div>
+        <pre id="rlmOut"></pre>
       </div>
     </section>
   </main>
@@ -499,6 +576,124 @@
       }
     }
 
+    function buildDefaultTelemetry(n) {
+      const timestamps = [];
+      const values = [];
+      for (let i = 0; i < n; i += 1) {
+        timestamps.push(i * 60.0);
+        values.push(1000.0 + 12.0 * Math.sin(2.0 * Math.PI * 0.08 * i) + 0.02 * i);
+      }
+      return { timestamps, values };
+    }
+
+    function buildDefaultRlmLog() {
+      const lines = ["scan_id,asset_id,timestamp_utc,volume_bbl,temp_f,pressure_psig,sox_note"];
+      for (let i = 0; i < 60; i += 1) {
+        if (i === 30) {
+          lines.push("00030,MTR-909,2026-11-27T12:00:00Z,-999.25,NULL,55.0,DEAD_CHANNEL_NEEDLE");
+        } else if (i >= 18 && i < 23) {
+          lines.push(`000${i},PT-404,2026-11-27T08:${String(i).padStart(2, "0")}:00Z,510.2,75.4,42.0,STUCK_PRESSURE_SCAN`);
+        } else {
+          lines.push(`${String(i).padStart(5, "0")},MTR-10${(i % 4) + 1},2026-11-27T09:${String(i).padStart(2, "0")}:00Z,${(500 + (i % 9) * 1.5).toFixed(2)},74.8,48.5,OK`);
+        }
+      }
+      return lines.join("\n") + "\n";
+    }
+
+    async function runAnalytics() {
+      try {
+        const mode = document.getElementById("anlMode").value;
+        const customRaw = document.getElementById("anlJson").value.trim();
+        let payload;
+        if (customRaw) {
+          payload = JSON.parse(customRaw);
+          if (!payload.mode) {
+            payload.mode = mode;
+          }
+        } else if (mode === "kernel") {
+          const n = Math.trunc(reqFinite("anlSamples", "Sample Count"));
+          if (n < 4) {
+            throw new Error("Sample Count must be >= 4");
+          }
+          const series = buildDefaultTelemetry(n);
+          payload = {
+            mode: "kernel",
+            unit_symbol: document.getElementById("anlUnit").value,
+            timestamps: series.timestamps,
+            values: series.values,
+          };
+        } else if (mode === "sheaf") {
+          payload = {
+            mode: "sheaf",
+            incidence_b0: [[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 0.0, 1.0]],
+            incidence_b1: [[1.0, 1.0, -1.0]],
+            edge_flows: [1170.0, 1167.2217, -2.7783],
+            node_signals: [1170.0, 0.0, -1170.0],
+          };
+        } else {
+          const cloudA = Array.from({ length: 12 }, (_, i) => [Math.cos(i * 0.5), Math.sin(i * 0.5)]);
+          const cloudB = cloudA.map(([x, y]) => [x * 1.15 + 0.05, y * 1.15]);
+          payload = { mode: "tda", point_clouds: [cloudA, cloudB], k_nn: 3 };
+        }
+        const res = await fetchJson("/api/analytics/kernel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        document.getElementById("anlOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("anlOut").textContent = `Analytics error: ${err.message}`;
+      }
+    }
+
+    async function runMlTrainEval() {
+      try {
+        const seed = Math.trunc(reqFinite("mlSeed", "Random Seed"));
+        const nSamples = Math.trunc(reqFinite("mlSamples", "Sample Count"));
+        const imbalanceRatio = reqFinite("mlImb", "Imbalance Ratio");
+        const includeUq = Boolean(document.getElementById("mlIncludeUq").checked);
+        const res = await fetchJson("/api/ml/train-eval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            seed,
+            n_samples: nSamples,
+            imbalance_ratio: imbalanceRatio,
+            include_uq: includeUq,
+          }),
+        });
+        document.getElementById("mlOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("mlOut").textContent = `ML training error: ${err.message}`;
+      }
+    }
+
+    async function runRlmInvestigate() {
+      try {
+        const query = document.getElementById("rlmQuery").value.trim();
+        const context = document.getElementById("rlmContext").value;
+        const maxIterations = Math.trunc(reqFinite("rlmMaxIter", "Max Iterations"));
+        const maxSubcalls = Math.trunc(reqFinite("rlmMaxSub", "Max Recursive Sub-Calls"));
+        if (!query || !context.trim()) {
+          throw new Error("Audit query and external context must be non-empty");
+        }
+        const res = await fetchJson("/api/rlm/investigate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query,
+            context,
+            max_iterations: maxIterations,
+            max_subcalls: maxSubcalls,
+          }),
+        });
+        document.getElementById("rlmOut").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        document.getElementById("rlmOut").textContent = `RLM error: ${err.message}`;
+      }
+    }
+
+    document.getElementById("rlmContext").value = buildDefaultRlmLog();
     updateStandardFieldset();
     refreshOverview();
     loadScenarios();

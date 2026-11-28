@@ -35,6 +35,11 @@ STATIC_HTML = Path(__file__).resolve().parent / "static" / "studio.html"
 _MAX_JSON_BODY_BYTES = 10_485_760
 
 
+def _reject_non_finite(constant: str) -> Any:
+    """Reject non-finite JSON constants such as NaN, Infinity, and -Infinity during parsing."""
+    raise ValueError(f"non-finite JSON constant {constant!r} is not allowed")
+
+
 def _req_finite(val: Any, name: str) -> float:
     """Validate a finite numeric payload field (rejecting None, bool, NaN, and inf)."""
     if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
@@ -43,6 +48,13 @@ def _req_finite(val: Any, name: str) -> float:
     if not math.isfinite(fval):
         raise ValueError(f"{name} must be finite (got {val!r})")
     return fval
+
+
+def _req_int_no_bool(val: Any, name: str) -> int:
+    """Validate an integer payload field while strictly rejecting booleans and floats."""
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be a non-bool integer")
+    return val
 
 
 class StudioAppState:
@@ -235,6 +247,141 @@ def _calculate_standard(payload: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"unsupported standard {kind!r}")
 
 
+def _handle_analytics_kernel(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and dispatch R2 kernel, sheaf-Hodge-GNN, or zigzag TDA analytics requests."""
+    from etp_measurement.analytics import (
+        analyze_network_sheaf_hodge,
+        analyze_tda_zigzag,
+        analyze_telemetry_kernel,
+    )
+
+    mode_raw = body.get("mode", "kernel")
+    if not isinstance(mode_raw, str):
+        raise ValueError("mode must be a string")
+    mode = mode_raw.strip().lower()
+
+    if mode == "kernel":
+        if "timestamps" not in body or "values" not in body:
+            raise ValueError("timestamps and values are required for kernel analytics")
+        unit_symbol = body.get("unit_symbol", "BBL")
+        if not isinstance(unit_symbol, str):
+            raise ValueError("unit_symbol must be a string")
+        return analyze_telemetry_kernel(
+            timestamps=body["timestamps"],
+            values=body["values"],
+            unit_symbol=unit_symbol,
+        )
+    if mode == "sheaf":
+        for req_key in ("incidence_b0", "edge_flows", "node_signals"):
+            if req_key not in body:
+                raise ValueError(f"{req_key} is required for sheaf analytics")
+        return analyze_network_sheaf_hodge(
+            body["incidence_b0"],
+            body["edge_flows"],
+            body["node_signals"],
+            incidence_b1=body.get("incidence_b1"),
+        )
+    if mode == "tda":
+        if "point_clouds" not in body:
+            raise ValueError("point_clouds is required for tda analytics")
+        k_nn = _req_int_no_bool(body.get("k_nn", 5), "k_nn")
+        r_raw = body.get("r_cutoff")
+        r_cutoff = None if r_raw is None else _req_finite(r_raw, "r_cutoff")
+        return analyze_tda_zigzag(body["point_clouds"], k_nn=k_nn, r_cutoff=r_cutoff)
+    raise ValueError(f"unsupported analytics mode {mode!r}")
+
+
+def _handle_ml_train_eval(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and execute R3 predictive maintenance / L&G evaluation and optional Bayesian UQ."""
+    from etp_measurement.ml import (
+        generate_etp_maintenance_dataset,
+        run_bayesian_uq_and_diagnostics,
+        train_and_evaluate_maintenance,
+    )
+
+    seed = _req_int_no_bool(body.get("seed", 42), "seed")
+    n_samples = _req_int_no_bool(body.get("n_samples", 600), "n_samples")
+    imbalance_ratio = _req_finite(body.get("imbalance_ratio", 0.12), "imbalance_ratio")
+    include_uq = body.get("include_uq", False)
+    if not isinstance(include_uq, bool):
+        raise ValueError("include_uq must be a boolean")
+
+    res = train_and_evaluate_maintenance(
+        seed=seed,
+        n_samples=n_samples,
+        imbalance_ratio=imbalance_ratio,
+    )
+    if include_uq:
+        reject_ratio = _req_finite(body.get("reject_cost_ratio", 0.35), "reject_cost_ratio")
+        if "X" in body and "y" in body:
+            res["bayesian_uq"] = run_bayesian_uq_and_diagnostics(
+                body["X"],
+                body["y"],
+                query_points=body.get("query_points"),
+                reject_cost_ratio=reject_ratio,
+                seed=seed,
+            )
+        else:
+            import numpy as np
+
+            ds = generate_etp_maintenance_dataset(
+                seed=seed,
+                n_samples=min(max(n_samples, 40), 120),
+                imbalance_ratio=imbalance_ratio,
+            )
+            X_mat = np.array(ds["X"], dtype=float, copy=True)
+            col_medians = np.nanmedian(X_mat, axis=0)
+            nan_rows, nan_cols = np.where(np.isnan(X_mat))
+            X_mat[nan_rows, nan_cols] = col_medians[nan_cols]
+            y_vec = [int(v) for v in ds["y_maint"].tolist()]
+            split_pt = max(24, int(0.8 * len(y_vec)))
+            res["bayesian_uq"] = run_bayesian_uq_and_diagnostics(
+                X_mat[:split_pt].tolist(),
+                y_vec[:split_pt],
+                query_points=X_mat[split_pt:].tolist(),
+                reject_cost_ratio=reject_ratio,
+                seed=seed,
+            )
+    return res
+
+
+def _handle_rlm_investigate(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and execute R4 RLM external-REPL investigation over provided context and query."""
+    from etp_measurement.rlm import RLMConfig, run_rlm_audit
+
+    if "context" not in body or body["context"] is None:
+        raise ValueError("context is required for RLM investigation")
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
+
+    max_iterations = _req_int_no_bool(body.get("max_iterations", 8), "max_iterations")
+    max_stdout_chars = _req_int_no_bool(body.get("max_stdout_chars", 4000), "max_stdout_chars")
+    max_subcalls = _req_int_no_bool(body.get("max_subcalls", 32), "max_subcalls")
+    max_concurrency = _req_int_no_bool(body.get("max_concurrency", 4), "max_concurrency")
+    timeout_s = _req_finite(body.get("timeout_s", 10.0), "timeout_s")
+
+    if max_iterations < 1:
+        raise ValueError("max_iterations must be >= 1")
+    if max_stdout_chars < 50:
+        raise ValueError("max_stdout_chars must be >= 50")
+    if max_subcalls < 0:
+        raise ValueError("max_subcalls must be >= 0")
+    if max_concurrency < 1:
+        raise ValueError("max_concurrency must be >= 1")
+    if timeout_s <= 0.0:
+        raise ValueError("timeout_s must be > 0.0")
+
+    cfg = RLMConfig(
+        max_iterations=max_iterations,
+        max_stdout_chars=max_stdout_chars,
+        max_subcalls=max_subcalls,
+        max_concurrency=max_concurrency,
+        timeout_s=timeout_s,
+    )
+    return run_rlm_audit(context=body["context"], query=query, config=cfg)
+
+
 def make_handler(state: StudioAppState):
     """Create a thread-safe HTTP request handler bound to `state`."""
 
@@ -262,7 +409,7 @@ def make_handler(state: StudioAppState):
             if length < 0 or length > _MAX_JSON_BODY_BYTES:
                 raise ValueError(f"Content-Length {length} out of allowed bounds [0, {_MAX_JSON_BODY_BYTES}]")
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            parsed = json.loads(raw.decode("utf-8"))
+            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
             if not isinstance(parsed, dict):
                 raise ValueError("JSON request body must be a JSON object")
             return parsed
@@ -341,6 +488,15 @@ def make_handler(state: StudioAppState):
                     return
                 if path == "/api/corpus/synthesize":
                     self._send_json(state.synthesize_corpus_to_disk())
+                    return
+                if path == "/api/analytics/kernel":
+                    self._send_json(_handle_analytics_kernel(body))
+                    return
+                if path == "/api/ml/train-eval":
+                    self._send_json(_handle_ml_train_eval(body))
+                    return
+                if path == "/api/rlm/investigate":
+                    self._send_json(_handle_rlm_investigate(body))
                     return
                 if path == "/api/export/xlsx":
                     with state.lock:
